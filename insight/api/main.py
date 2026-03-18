@@ -388,6 +388,199 @@ async def get_risk_distribution():
     }
 
 
+@app.post("/pipeline", tags=["Analysis"])
+async def run_pipeline(
+    num_users: int = Query(default=200, ge=50, le=1000),
+    days: int = Query(default=30, ge=7, le=90),
+    contamination: float = Query(default=0.1, ge=0.01, le=0.5),
+    random_state: int = Query(default=42, ge=0, le=100)
+):
+    """
+    Run full detection pipeline and return comprehensive results.
+    
+    This endpoint trains models and analyzes all generated users.
+    """
+    try:
+        from insight.data.generator import SyntheticDataGenerator
+        from insight.preprocessing.pipeline import DataPreprocessor
+        from insight.models.anomaly_detector import AnomalyDetector
+        from insight.models.intent_classifier import IntentClassifier
+        from insight.scoring.risk_engine import RiskScoringEngine
+        from insight.explainability.shap_explainer import SHAPExplainer
+        
+        state = get_model_state()
+        
+        # Generate synthetic data
+        generator = SyntheticDataGenerator(seed=random_state)
+        df = generator.generate_dataset(num_users=num_users, days=days)
+        
+        # Preprocess
+        state.preprocessor = DataPreprocessor()
+        df_processed = state.preprocessor.fit_transform(df)
+        
+        # Train anomaly detector
+        state.anomaly_detector = AnomalyDetector(contamination=contamination, random_state=random_state)
+        state.anomaly_detector.fit(df_processed)
+        
+        # Train intent classifier
+        state.intent_classifier = IntentClassifier(random_state=random_state)
+        state.intent_classifier.fit(df_processed)
+        
+        # Initialize risk engine
+        state.risk_engine = RiskScoringEngine()
+        
+        # Initialize explainer
+        X, feature_names = state.preprocessor.get_feature_matrix(df_processed)
+        state.explainer = SHAPExplainer(state.intent_classifier.model, feature_names)
+        state.explainer.initialize(X[:100])
+        
+        state.is_loaded = True
+        state.last_training = datetime.now().isoformat()
+        
+        # Analyze all users
+        results = []
+        for _, row in df.iterrows():
+            user_data = row.to_dict()
+            user_data['timestamp'] = datetime.now()
+            user_data['login_time'] = datetime.now().replace(hour=int(user_data.get('login_hour', 9)))
+            
+            user_df = pd.DataFrame([user_data])
+            user_processed = state.preprocessor.transform(user_df)
+            
+            # Get scores
+            anomaly_scores = state.anomaly_detector.get_anomaly_scores(user_processed)
+            anomaly_score = float(anomaly_scores['anomaly_score'].iloc[0])
+            
+            intent_predictions = state.intent_classifier.predict_intent(user_processed)
+            intent_code = int(intent_predictions['intent_code'].iloc[0])
+            intent_label = intent_predictions['intent_label'].iloc[0]
+            confidence = float(intent_predictions['confidence'].iloc[0])
+            
+            # Calculate risk
+            risk_score, risk_level, _ = state.risk_engine.compute_risk_score(
+                anomaly_score=anomaly_score,
+                intent_code=intent_code,
+                intent_confidence=confidence,
+                record=user_data
+            )
+            
+            # Cache result
+            state.analysis_cache[user_data['user_id']] = {
+                'risk_score': risk_score,
+                'risk_level': risk_level,
+                'intent': intent_label,
+                'timestamp': datetime.now().isoformat(),
+                'user_data': user_data
+            }
+            
+            results.append({
+                'user_id': user_data['user_id'],
+                'risk_score': risk_score,
+                'risk_level': risk_level,
+                'intent': intent_label,
+                'department': user_data.get('department', 'Unknown')
+            })
+        
+        # Prepare summary
+        risk_df = pd.DataFrame(results)
+        summary = {
+            'total_users': len(risk_df),
+            'high_risk_users': len(risk_df[risk_df['risk_level'].isin(['High', 'Critical'])]),
+            'critical_users': len(risk_df[risk_df['risk_level'] == 'Critical']),
+            'avg_risk_score': float(risk_df['risk_score'].mean())
+        }
+        
+        # Risk distribution
+        risk_dist = risk_df['risk_level'].value_counts().to_dict()
+        
+        # High risk users
+        high_risk = risk_df[risk_df['risk_level'].isin(['High', 'Critical'])].sort_values('risk_score', ascending=False).head(20).to_dict('records')
+        
+        return {
+            "success": True,
+            "results": {
+                "summary": summary,
+                "risk_distribution": risk_dist,
+                "high_risk_users": high_risk
+            }
+        }
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/risk_chart", tags=["Visualization"])
+async def get_risk_chart():
+    """Get risk distribution chart data in Plotly format."""
+    state = get_model_state()
+    
+    if not state.analysis_cache:
+        raise HTTPException(status_code=404, detail="No analysis data available. Run pipeline first.")
+    
+    # Get risk distribution
+    distribution = {'Low': 0, 'Medium': 0, 'High': 0, 'Critical': 0}
+    for data in state.analysis_cache.values():
+        level = data.get('risk_level', 'Low')
+        if level in distribution:
+            distribution[level] += 1
+    
+    # Create Plotly chart data
+    chart_data = [{
+        "x": list(distribution.keys()),
+        "y": list(distribution.values()),
+        "type": "bar",
+        "marker": {
+            "color": ["green", "yellow", "orange", "red"]
+        }
+    }]
+    
+    layout = {
+        "title": "Risk Level Distribution",
+        "xaxis": {"title": "Risk Level"},
+        "yaxis": {"title": "Number of Users"}
+    }
+    
+    return {
+        "data": chart_data,
+        "layout": layout
+    }
+
+
+@app.get("/user_details/{user_id}", tags=["Analysis"])
+async def get_user_details(user_id: str):
+    """Get detailed information for a specific user."""
+    state = get_model_state()
+    
+    if user_id not in state.analysis_cache:
+        raise HTTPException(status_code=404, detail=f"User {user_id} not found in analysis cache")
+    
+    user_data = state.analysis_cache[user_id]
+    original_data = user_data.get('user_data', {})
+    
+    # Prepare user details
+    details = {
+        'user_id': user_id,
+        'department': original_data.get('department', 'Unknown'),
+        'role': original_data.get('role', 'Unknown'),
+        'total_activities': 1,  # Simplified
+        'failed_logins': original_data.get('failed_logins', 0),
+        'usb_usage': original_data.get('usb_usage', 0),
+        'risk_score': user_data['risk_score'],
+        'risk_level': user_data['risk_level'],
+        'intent': user_data['intent']
+    }
+    
+    # Mock timeline data (in real implementation, this would be actual activity data)
+    details['timeline'] = [
+        {
+            'timestamp': user_data['timestamp'],
+            'file_access': original_data.get('file_access_count', 0)
+        }
+    ]
+    
+    return details
+
+
 @app.delete("/cache/clear", tags=["System"])
 async def clear_cache():
     """Clear the analysis cache."""

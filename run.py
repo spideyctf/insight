@@ -59,6 +59,17 @@ def run_api(args):
     run_server(host=args.host, port=args.port)
 
 
+def run_web(args):
+    """Start the web interface."""
+    from insight.web.app import app
+    
+    print(f"\nStarting InSight Web Interface on http://localhost:{args.port}")
+    print("Make sure the API server is running on port 8000")
+    print("API server can be started with: python run.py --mode api")
+    
+    app.run(host='0.0.0.0', port=args.port, debug=args.debug)
+
+
 def run_demo(args):
     """Run a demo of the system."""
     print("\n" + "="*60)
@@ -173,7 +184,7 @@ Examples:
     
     parser.add_argument(
         '--mode',
-        choices=['pipeline', 'api', 'demo'],
+        choices=['pipeline', 'api', 'demo', 'web'],
         default='demo',
         help='Operation mode (default: demo)'
     )
@@ -224,6 +235,20 @@ Examples:
         help='API port (default: 8000)'
     )
     
+    # Web arguments
+    parser.add_argument(
+        '--web-port',
+        type=int,
+        default=5000,
+        help='Web interface port (default: 5000)'
+    )
+    parser.add_argument(
+        '--debug',
+        action='store_true',
+        default=False,
+        help='Enable debug mode for web interface'
+    )
+    
     args = parser.parse_args()
     
     if args.mode == 'pipeline':
@@ -232,6 +257,10 @@ Examples:
         run_api(args)
     elif args.mode == 'demo':
         run_demo(args)
+    elif args.mode == 'web':
+        # Set web port
+        args.port = args.web_port
+        run_web(args)
 
 
 if __name__ == "__main__":
