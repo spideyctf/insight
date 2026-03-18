@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>InSight - Insider Threat Detection</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
+    <style>
+        .sidebar {
+            background: #f8f9fa;
+            min-height: 100vh;
+            padding: 20px;
+        }
+        .main-content {
+            padding: 20px;
+        }
+        .metric-card {
+            background: white;
+            border-radius: 10px;
+            padding: 20px;
+            margin: 10px 0;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        .risk-high { color: #dc3545; }
+        .risk-medium { color: #ffc107; }
+        .risk-low { color: #28a745; }
+        .loading {
+            display: none;
+            text-align: center;
+            padding: 20px;
+        }
+        .results-section {
+            display: none;
+        }
+    </style>
+</head>
+<body>
+    <div class="container-fluid">
+        <div class="row">
+            <!-- Sidebar -->
+            <div class="col-md-3 sidebar">
+                <h4 class="mb-4"><i class="fas fa-search"></i> InSight</h4>
+
+                <div class="mb-4">
+                    <h6>Dataset Generation</h6>
+                    <div class="mb-3">
+                        <label class="form-label">Number of Users</label>
+                        <input type="range" class="form-range" id="numUsers" min="50" max="1000" value="200">
+                        <output class="d-block text-center" id="numUsersOutput">200</output>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">Number of Days</label>
+                        <input type="range" class="form-range" id="days" min="7" max="90" value="30">
+                        <output class="d-block text-center" id="daysOutput">30</output>
+                    </div>
+                </div>
+
+                <div class="mb-4">
+                    <h6>Model Parameters</h6>
+                    <div class="mb-3">
+                        <label class="form-label">Anomaly Contamination</label>
+                        <input type="range" class="form-range" id="contamination" min="0.01" max="0.2" step="0.01" value="0.1">
+                        <output class="d-block text-center" id="contaminationOutput">0.1</output>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">Random State</label>
+                        <input type="range" class="form-range" id="randomState" min="0" max="100" value="42">
+                        <output class="d-block text-center" id="randomStateOutput">42</output>
+                    </div>
+                </div>
+
+                <button class="btn btn-primary w-100" id="runPipeline">
+                    <i class="fas fa-rocket"></i> Run Detection Pipeline
+                </button>
+            </div>
+
+            <!-- Main Content -->
+            <div class="col-md-9 main-content">
+                <div class="d-flex justify-content-between align-items-center mb-4">
+                    <h2><i class="fas fa-shield-alt"></i> Insider Threat Detection System</h2>
+                    <small class="text-muted">Explainable AI for Cybersecurity</small>
+                </div>
+
+                <!-- Loading Indicator -->
+                <div class="loading" id="loading">
+                    <div class="spinner-border text-primary" role="status">
+                        <span class="visually-hidden">Loading...</span>
+                    </div>
+                    <p class="mt-2">Running detection pipeline...</p>
+                </div>
+
+                <!-- Results Section -->
+                <div class="results-section" id="resultsSection">
+                    <!-- Summary Metrics -->
+                    <div class="row mb-4" id="metricsRow">
+                        <!-- Metrics will be populated by JavaScript -->
+                    </div>
+
+                    <!-- Risk Distribution Chart -->
+                    <div class="card mb-4">
+                        <div class="card-header">
+                            <h5><i class="fas fa-chart-bar"></i> Risk Level Distribution</h5>
+                        </div>
+                        <div class="card-body">
+                            <div id="riskChart" style="height: 400px;"></div>
+                        </div>
+                    </div>
+
+                    <!-- High Risk Users -->
+                    <div class="card mb-4">
+                        <div class="card-header">
+                            <h5><i class="fas fa-exclamation-triangle"></i> High Risk Users</h5>
+                        </div>
+                        <div class="card-body">
+                            <div class="table-responsive">
+                                <table class="table table-striped" id="highRiskTable">
+                                    <thead>
+                                        <tr>
+                                            <th>User ID</th>
+                                            <th>Risk Score</th>
+                                            <th>Risk Level</th>
+                                            <th>Intent</th>
+                                            <th>Actions</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="highRiskTableBody">
+                                        <!-- Table rows will be populated by JavaScript -->
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- User Details Modal -->
+                    <div class="modal fade" id="userModal" tabindex="-1">
+                        <div class="modal-dialog modal-lg">
+                            <div class="modal-content">
+                                <div class="modal-header">
+                                    <h5 class="modal-title">User Analysis</h5>
+                                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                                </div>
+                                <div class="modal-body" id="userModalBody">
+                                    <!-- User details will be populated by JavaScript -->
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script>
+        // Update range input outputs
+        document.getElementById('numUsers').addEventListener('input', function() {
+            document.getElementById('numUsersOutput').textContent = this.value;
+        });
+        document.getElementById('days').addEventListener('input', function() {
+            document.getElementById('daysOutput').textContent = this.value;
+        });
+        document.getElementById('contamination').addEventListener('input', function() {
+            document.getElementById('contaminationOutput').textContent = this.value;
+        });
+        document.getElementById('randomState').addEventListener('input', function() {
+            document.getElementById('randomStateOutput').textContent = this.value;
+        });
+
+        // Run pipeline
+        document.getElementById('runPipeline').addEventListener('click', async function() {
+            const button = this;
+            const loading = document.getElementById('loading');
+            const resultsSection = document.getElementById('resultsSection');
+
+            // Show loading
+            loading.style.display = 'block';
+            resultsSection.style.display = 'none';
+            button.disabled = true;
+            button.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Running...';
+
+            try {
+                const response = await fetch('/api/run_pipeline', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        num_users: parseInt(document.getElementById('numUsers').value),
+                        days: parseInt(document.getElementById('days').value),
+                        contamination: parseFloat(document.getElementById('contamination').value),
+                        random_state: parseInt(document.getElementById('randomState').value)
+                    })
+                });
+
+                const data = await response.json();
+
+                if (data.success) {
+                    displayResults(data.results);
+                    resultsSection.style.display = 'block';
+                } else {
+                    alert('Error: ' + data.error);
+                }
+            } catch (error) {
+                alert('Error: ' + error.message);
+            } finally {
+                loading.style.display = 'none';
+                button.disabled = false;
+                button.innerHTML = '<i class="fas fa-rocket"></i> Run Detection Pipeline';
+            }
+        });
+
+        function displayResults(results) {
+            // Update metrics
+            const metricsRow = document.getElementById('metricsRow');
+            metricsRow.innerHTML = `
+                <div class="col-md-3">
+                    <div class="metric-card">
+                        <h3>${results.summary.total_users}</h3>
+                        <p class="text-muted">Total Users</p>
+                    </div>
+                </div>
+                <div class="col-md-3">
+                    <div class="metric-card">
+                        <h3 class="risk-high">${results.summary.high_risk_users}</h3>
+                        <p class="text-muted">High Risk Users</p>
+                    </div>
+                </div>
+                <div class="col-md-3">
+                    <div class="metric-card">
+                        <h3 class="risk-high">${results.summary.critical_users}</h3>
+                        <p class="text-muted">Critical Users</p>
+                    </div>
+                </div>
+                <div class="col-md-3">
+                    <div class="metric-card">
+                        <h3>${results.summary.avg_risk_score.toFixed(3)}</h3>
+                        <p class="text-muted">Avg Risk Score</p>
+                    </div>
+                </div>
+            `;
+
+            // Update risk chart
+            fetch('/api/risk_chart')
+                .then(response => response.json())
+                .then(chartData => {
+                    Plotly.newPlot('riskChart', chartData.data, chartData.layout);
+                });
+
+            // Update high risk users table
+            const tableBody = document.getElementById('highRiskTableBody');
+            tableBody.innerHTML = '';
+
+            results.high_risk_users.forEach(user => {
+                const row = document.createElement('tr');
+                row.innerHTML = `
+                    <td>${user.user_id}</td>
+                    <td>${user.risk_score.toFixed(3)}</td>
+                    <td><span class="badge bg-${getRiskBadgeClass(user.risk_level)}">${user.risk_level}</span></td>
+                    <td>${user.intent}</td>
+                    <td>
+                        <button class="btn btn-sm btn-outline-primary" onclick="showUserDetails('${user.user_id}')">
+                            <i class="fas fa-eye"></i> Details
+                        </button>
+                    </td>
+                `;
+                tableBody.appendChild(row);
+            });
+        }
+
+        function getRiskBadgeClass(riskLevel) {
+            switch(riskLevel) {
+                case 'Critical': return 'danger';
+                case 'High': return 'warning';
+                case 'Medium': return 'secondary';
+                case 'Low': return 'success';
+                default: return 'secondary';
+            }
+        }
+
+        async function showUserDetails(userId) {
+            try {
+                const response = await fetch(`/api/user_details/${userId}`);
+                const userData = await response.json();
+
+                if (userData.error) {
+                    alert('Error: ' + userData.error);
+                    return;
+                }
+
+                const modalBody = document.getElementById('userModalBody');
+                modalBody.innerHTML = `
+                    <div class="row">
+                        <div class="col-md-6">
+                            <h5>User Information</h5>
+                            <p><strong>User ID:</strong> ${userData.user_id}</p>
+                            <p><strong>Department:</strong> ${userData.department}</p>
+                            <p><strong>Role:</strong> ${userData.role}</p>
+                            <p><strong>Total Activities:</strong> ${userData.total_activities}</p>
+                        </div>
+                        <div class="col-md-6">
+                            <h5>Security Metrics</h5>
+                            <p><strong>Failed Logins:</strong> ${userData.failed_logins}</p>
+                            <p><strong>USB Usage Events:</strong> ${userData.usb_usage}</p>
+                        </div>
+                    </div>
+                    ${userData.timeline ? `
+                    <div class="mt-4">
+                        <h5>Activity Timeline</h5>
+                        <div id="timelineChart" style="height: 300px;"></div>
+                    </div>
+                    ` : ''}
+                `;
+
+                // Show modal
+                const modal = new bootstrap.Modal(document.getElementById('userModal'));
+                modal.show();
+
+                // Create timeline chart if data exists
+                if (userData.timeline) {
+                    const timelineData = [{
+                        x: userData.timeline.map(d => d.timestamp),
+                        y: userData.timeline.map(d => d.file_access),
+                        mode: 'markers',
+                        type: 'scatter',
+                        name: 'File Access'
+                    }];
+
+                    const layout = {
+                        title: `Activity Timeline for ${userData.user_id}`,
+                        xaxis: { title: 'Time' },
+                        yaxis: { title: 'File Access Count' }
+                    };
+
+                    Plotly.newPlot('timelineChart', timelineData, layout);
+                }
+
+            } catch (error) {
+                alert('Error loading user details: ' + error.message);
+            }
+        }
+    </script>
+</body>
+</html>

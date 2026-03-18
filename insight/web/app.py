@@ -1,135 +1,200 @@
 """
-Streamlit web application for InSight Insider Threat Detection.
+Flask web application for InSight Insider Threat Detection.
 
 Provides an interactive web interface for running the detection pipeline,
 viewing results, and exploring explanations.
 """
 
-import streamlit as st
+from flask import Flask, render_template, request, jsonify, session
 import pandas as pd
 import numpy as np
+import plotly
 import plotly.express as px
 import plotly.graph_objects as go
+import json
 from datetime import datetime
 import sys
 import os
+from flask_cors import CORS
 
 # Add project root to path
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, project_root)
 
-from insight.data.generator import generate_sample_dataset
-from insight.preprocessing.pipeline import DataPreprocessor
-from insight.models.anomaly_detector import AnomalyDetector
-from insight.models.intent_classifier import IntentClassifier
-from insight.scoring.risk_engine import RiskScoringEngine
-from insight.explainability.shap_explainer import SHAPExplainer
+try:
+    from insight.data.generator import generate_sample_dataset
+    from insight.preprocessing.pipeline import DataPreprocessor
+    from insight.models.anomaly_detector import AnomalyDetector
+    from insight.models.intent_classifier import IntentClassifier
+    from insight.scoring.risk_engine import RiskScoringEngine
+    from insight.explainability.shap_explainer import SHAPExplainer
+    DEPENDENCIES_OK = True
+except ImportError as e:
+    print(f"Warning: Some dependencies not available: {e}")
+    DEPENDENCIES_OK = False
 
-
-def main():
-    """Main Streamlit application."""
-    st.set_page_config(
-        page_title="InSight - Insider Threat Detection",
-        page_icon="🔍",
-        layout="wide",
-        initial_sidebar_state="expanded"
-    )
-
-    st.title("🔍 InSight - Insider Threat Detection System")
-    st.markdown("**Explainable AI for Detecting Insider Threats**")
-
-    # Sidebar configuration
-    st.sidebar.header("Configuration")
-
-    # Dataset generation parameters
-    st.sidebar.subheader("Dataset Generation")
-    num_users = st.sidebar.slider("Number of Users", 50, 1000, 200, 50)
-    days = st.sidebar.slider("Number of Days", 7, 90, 30, 7)
-
-    # Model parameters
-    st.sidebar.subheader("Model Parameters")
-    contamination = st.sidebar.slider("Anomaly Contamination", 0.01, 0.2, 0.1, 0.01)
-    random_state = st.sidebar.slider("Random State", 0, 100, 42, 1)
-
-    # Run button
-    if st.sidebar.button("🚀 Run Detection Pipeline", type="primary"):
-        run_pipeline(num_users, days, contamination, random_state)
+app = Flask(__name__)
+CORS(app)  # Enable CORS for all routes
+app.secret_key = 'insight-secret-key-2024'
 
 
-def run_pipeline(num_users: int, days: int, contamination: float, random_state: int):
-    """Run the complete detection pipeline."""
-    with st.spinner("Generating synthetic dataset..."):
-        # Generate dataset
-        dataset = generate_sample_dataset(num_users=num_users, days=days, random_state=random_state)
-        st.success(f"Generated dataset with {len(dataset)} records")
-
-    with st.spinner("Preprocessing data..."):
-        # Preprocess data
-        preprocessor = DataPreprocessor()
-        processed_data = preprocessor.fit_transform(dataset)
-        st.success("Data preprocessing completed")
-
-    with st.spinner("Training anomaly detector..."):
-        # Train anomaly detector
-        anomaly_detector = AnomalyDetector(contamination=contamination, random_state=random_state)
-        anomaly_scores = anomaly_detector.fit_predict(processed_data)
-        st.success("Anomaly detection completed")
-
-    with st.spinner("Training intent classifier..."):
-        # Train intent classifier
-        intent_classifier = IntentClassifier(random_state=random_state)
-        intent_predictions = intent_classifier.fit_predict(processed_data)
-        st.success("Intent classification completed")
-
-    with st.spinner("Calculating risk scores..."):
-        # Calculate risk scores
-        risk_engine = RiskScoringEngine()
-        risk_results = risk_engine.calculate_risk_scores(
-            processed_data, anomaly_scores, intent_predictions
-        )
-        st.success("Risk scoring completed")
-
-    with st.spinner("Generating explanations..."):
-        # Generate explanations
-        explainer = SHAPExplainer()
-        explanations = explainer.explain_predictions(processed_data, risk_results)
-        st.success("Explanations generated")
-
-    # Display results
-    display_results(dataset, processed_data, risk_results, explanations)
+@app.route('/')
+def index():
+    """Main dashboard page."""
+    return render_template('index.html')
 
 
-def display_results(original_data: pd.DataFrame, processed_data: pd.DataFrame,
-                   risk_results: dict, explanations: dict):
-    """Display the pipeline results in the Streamlit interface."""
+@app.route('/api/run_pipeline', methods=['POST'])
+def run_pipeline():
+    """API endpoint to run the detection pipeline."""
+    if not DEPENDENCIES_OK:
+        return jsonify({
+            'success': False,
+            'error': 'Required dependencies not installed. Please install: pip install shap lime scikit-learn pandas numpy plotly flask'
+        })
+    
+    try:
+        data = request.get_json()
 
-    st.header("📊 Results Overview")
+        num_users = int(data.get('num_users', 200))
+        days = int(data.get('days', 30))
+        contamination = float(data.get('contamination', 0.1))
+        random_state = int(data.get('random_state', 42))
 
-    # Summary metrics
-    col1, col2, col3, col4 = st.columns(4)
+        # Run pipeline
+        results = execute_pipeline(num_users, days, contamination, random_state)
 
-    with col1:
-        st.metric("Total Users", len(original_data['user_id'].unique()))
+        # Store results in session for later access
+        session['pipeline_results'] = results
 
-    with col2:
-        high_risk = sum(1 for r in risk_results['risk_scores'] if r['risk_level'] == 'High')
-        st.metric("High Risk Users", high_risk)
+        return jsonify({
+            'success': True,
+            'results': results
+        })
 
-    with col3:
-        critical = sum(1 for r in risk_results['risk_scores'] if r['risk_level'] == 'Critical')
-        st.metric("Critical Users", critical)
+    except Exception as e:
+        return jsonify({
+            'success': False,
+            'error': str(e)
+        })
 
-    with col4:
-        avg_score = np.mean([r['risk_score'] for r in risk_results['risk_scores']])
-        st.metric("Avg Risk Score", ".3f")
 
-    # Risk distribution chart
-    st.subheader("Risk Level Distribution")
-    risk_counts = {}
-    for result in risk_results['risk_scores']:
-        level = result['risk_level']
-        risk_counts[level] = risk_counts.get(level, 0) + 1
+@app.route('/api/user_details/<user_id>')
+def get_user_details(user_id):
+    """Get detailed analysis for a specific user."""
+    try:
+        if 'pipeline_results' not in session:
+            return jsonify({'error': 'No pipeline results available'})
 
-    fig_risk = px.bar(
+        results = session['pipeline_results']
+        original_data = pd.DataFrame(results['original_data'])
+
+        user_data = original_data[original_data['user_id'] == user_id]
+        if user_data.empty:
+            return jsonify({'error': 'User not found'})
+
+        # Get user metrics
+        user_info = {
+            'user_id': user_id,
+            'total_activities': len(user_data),
+            'department': user_data['department'].iloc[0],
+            'role': user_data['role'].iloc[0],
+            'failed_logins': int(user_data['failed_logins'].sum()),
+            'usb_usage': int(user_data['usb_usage'].sum())
+        }
+
+        # Activity timeline data
+        if 'timestamp' in user_data.columns:
+            timeline_data = []
+            for _, row in user_data.iterrows():
+                timeline_data.append({
+                    'timestamp': row['timestamp'],
+                    'file_access': row['file_access_count']
+                })
+            user_info['timeline'] = timeline_data
+
+        return jsonify(user_info)
+
+    except Exception as e:
+        return jsonify({'error': str(e)})
+
+
+def execute_pipeline(num_users: int, days: int, contamination: float, random_state: int):
+    """Execute the complete detection pipeline."""
+    # Generate dataset
+    dataset, _ = generate_sample_dataset(num_users=num_users, days=days)
+
+    # Preprocess data
+    preprocessor = DataPreprocessor()
+    processed_data = preprocessor.fit_transform(dataset)
+
+    # Train anomaly detector
+    anomaly_detector = AnomalyDetector(contamination=contamination, random_state=random_state)
+    anomaly_detector.fit(processed_data)
+    anomaly_scores = anomaly_detector.get_anomaly_scores(processed_data)
+
+    # Train intent classifier
+    intent_classifier = IntentClassifier(random_state=random_state)
+    intent_classifier.fit(processed_data)
+    intent_predictions = intent_classifier.predict_intent(processed_data)
+
+    # Calculate risk scores
+    risk_engine = RiskScoringEngine()
+    risk_df = risk_engine.score_dataframe(processed_data, anomaly_scores, intent_predictions)
+    
+    # Convert to the expected format
+    risk_results = {
+        'risk_scores': risk_df.to_dict('records')
+    }
+
+    # Generate explanations (simplified for now)
+    explanations = {}  # TODO: Implement proper explanations
+
+    # Prepare results for frontend
+    results = {
+        'summary': {
+            'total_users': len(risk_df['user_id'].unique()),
+            'high_risk_users': len(risk_df[risk_df['risk_level'].isin(['High', 'Critical'])]),
+            'critical_users': len(risk_df[risk_df['risk_level'] == 'Critical']),
+            'avg_risk_score': float(risk_df['risk_score'].mean())
+        },
+        'risk_distribution': {},
+        'high_risk_users': [],
+        'original_data': dataset.to_dict('records')
+    }
+
+    # Risk distribution
+    for level in risk_df['risk_level'].unique():
+        results['risk_distribution'][level] = int((risk_df['risk_level'] == level).sum())
+
+    # High risk users
+    high_risk_df = risk_df[risk_df['risk_level'].isin(['High', 'Critical'])].copy()
+    high_risk_df = high_risk_df.sort_values('risk_score', ascending=False)
+    
+    for _, row in high_risk_df.iterrows():
+        results['high_risk_users'].append({
+            'user_id': row['user_id'],
+            'risk_score': float(row['risk_score']),
+            'risk_level': row['risk_level'],
+            'intent': row.get('intent_label', 'Unknown')
+        })
+
+    return results
+
+
+@app.route('/api/risk_chart')
+def get_risk_chart():
+    """Get risk distribution chart data."""
+    if 'pipeline_results' not in session:
+        return jsonify({'error': 'No pipeline results available. Please run the pipeline first.'})
+
+    results = session['pipeline_results']
+    
+    # Create sample chart data if no real data
+    risk_counts = results.get('risk_distribution', {'Low': 10, 'Medium': 20, 'High': 5, 'Critical': 2})
+    
+    # Create plotly chart
+    fig = px.bar(
         x=list(risk_counts.keys()),
         y=list(risk_counts.values()),
         title="Risk Level Distribution",
@@ -142,100 +207,9 @@ def display_results(original_data: pd.DataFrame, processed_data: pd.DataFrame,
             'Critical': 'red'
         }
     )
-    st.plotly_chart(fig_risk, use_container_width=True)
 
-    # High risk users table
-    st.subheader("🚨 High Risk Users")
-    high_risk_users = [
-        r for r in risk_results['risk_scores']
-        if r['risk_level'] in ['High', 'Critical']
-    ]
-
-    if high_risk_users:
-        # Convert to DataFrame for display
-        df_high_risk = pd.DataFrame(high_risk_users)
-        df_high_risk = df_high_risk[['user_id', 'risk_score', 'risk_level', 'intent']]
-        df_high_risk = df_high_risk.sort_values('risk_score', ascending=False)
-
-        st.dataframe(df_high_risk, use_container_width=True)
-
-        # Detailed view for selected user
-        selected_user = st.selectbox(
-            "Select a user for detailed analysis:",
-            df_high_risk['user_id'].tolist()
-        )
-
-        if selected_user:
-            display_user_details(selected_user, original_data, explanations)
-    else:
-        st.info("No high-risk users detected!")
+    return jsonify(plotly.utils.plotly_to_json(fig))
 
 
-def display_user_details(user_id: str, original_data: pd.DataFrame, explanations: dict):
-    """Display detailed analysis for a specific user."""
-    st.subheader(f"👤 User Analysis: {user_id}")
-
-    # User activity data
-    user_data = original_data[original_data['user_id'] == user_id]
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        st.metric("Total Activities", len(user_data))
-        st.metric("Department", user_data['department'].iloc[0] if not user_data.empty else "N/A")
-        st.metric("Role", user_data['role'].iloc[0] if not user_data.empty else "N/A")
-
-    with col2:
-        failed_logins = user_data['failed_logins'].sum()
-        st.metric("Failed Logins", failed_logins)
-        usb_usage = user_data['usb_usage'].sum()
-        st.metric("USB Usage Events", usb_usage)
-
-    # Activity timeline
-    st.subheader("Activity Timeline")
-    if not user_data.empty:
-        # Convert timestamp if needed
-        if 'timestamp' in user_data.columns:
-            user_data = user_data.copy()
-            user_data['timestamp'] = pd.to_datetime(user_data['timestamp'])
-
-            fig_timeline = px.scatter(
-                user_data,
-                x='timestamp',
-                y='file_access_count',
-                title=f"File Access Activity for {user_id}",
-                labels={'file_access_count': 'File Access Count', 'timestamp': 'Time'}
-            )
-            st.plotly_chart(fig_timeline, use_container_width=True)
-
-    # Explanations
-    if user_id in explanations:
-        st.subheader("🤖 AI Explanations")
-        user_explanation = explanations[user_id]
-
-        # Feature importance
-        if 'feature_importance' in user_explanation:
-            st.write("**Key Factors Contributing to Risk Score:**")
-            importance_df = pd.DataFrame(
-                list(user_explanation['feature_importance'].items()),
-                columns=['Feature', 'Importance']
-            )
-            importance_df = importance_df.sort_values('Importance', ascending=False)
-
-            fig_importance = px.bar(
-                importance_df.head(10),
-                x='Importance',
-                y='Feature',
-                orientation='h',
-                title="Top 10 Feature Importances"
-            )
-            st.plotly_chart(fig_importance, use_container_width=True)
-
-        # SHAP values
-        if 'shap_values' in user_explanation:
-            st.write("**SHAP Explanation:**")
-            st.json(user_explanation['shap_values'])
-
-
-if __name__ == "__main__":
-    main()
+if __name__ == '__main__':
+    app.run(debug=True, host='0.0.0.0', port=5000)
