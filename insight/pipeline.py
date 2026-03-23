@@ -41,6 +41,22 @@ class PipelineResult:
     timestamp: str
 
 
+@dataclass
+class RealtimeResult:
+    """Result container for real-time event processing."""
+    user_id: str
+    risk_score: float
+    risk_level: str
+    intent: str
+    intent_confidence: float
+    alert: bool
+    severity: str
+    anomaly_score: float
+    explanation: List[str]
+    attack_indicators: Dict[str, bool]
+    timestamp: str
+
+
 class InsightPipeline:
     """
     Complete InSight pipeline orchestrator.
@@ -288,6 +304,159 @@ class InsightPipeline:
                 for f in explanation.top_features
             ]
         }
+    
+    def run_realtime(self, log_event: Dict) -> RealtimeResult:
+        """
+        Process a single log event in real-time.
+        
+        Performs end-to-end processing: preprocess → feature engineering →
+        anomaly detection → intent classification → risk scoring → explanation.
+        
+        Args:
+            log_event: Dictionary with user activity data
+                Expected keys: user_id, login_hour, failed_logins, device_type,
+                file_access_count, usb_usage, download_volume_mb, 
+                department_access_count, email_external_count, department, role,
+                access_level, tenure_days, resignation_flag, recent_role_change,
+                after_hours_activity, vpn_unusual_location
+        
+        Returns:
+            RealtimeResult with risk assessment and explanation
+        """
+        from datetime import datetime
+        
+        if not self.is_trained:
+            raise ValueError(
+                "Models not trained. Call run_full_pipeline() or load_models() first."
+            )
+        
+        try:
+            # Create DataFrame from single event
+            df_event = pd.DataFrame([log_event])
+            
+            # ========== PREPROCESSING ==========
+            df_processed = self.preprocessor.transform(df_event)
+            
+            # ========== FEATURE ENGINEERING ==========
+            df_features = self.feature_engineer.transform(df_processed)
+            
+            # Get required columns for models
+            feature_matrix, used_features = self._get_feature_matrix_for_models(df_features)
+            
+            # ========== ANOMALY DETECTION ==========
+            anomaly_pred = self.anomaly_detector.predict(df_features)
+            anomaly_score = self.anomaly_detector.predict_proba(df_features)
+            is_anomaly = anomaly_pred[0] == -1
+            
+            # ========== INTENT CLASSIFICATION ==========
+            intent_pred = self.intent_classifier.predict(df_features)[0]
+            intent_proba = self.intent_classifier.predict_proba(df_features)[0]
+            intent_confidence = intent_proba.max()
+            intent_label = self.intent_classifier.INTENT_LABELS.get(
+                intent_pred, "Unknown"
+            )
+            
+            # ========== RISK SCORING ==========
+            risk_assessment = self.risk_engine.compute_risk(
+                df_features.iloc[0],
+                anomaly_score[0],
+                intent_pred,
+                intent_confidence
+            )
+            
+            risk_score = risk_assessment.risk_score
+            risk_level = risk_assessment.risk_level
+            
+            # ========== ALERT LOGIC ==========
+            alert = risk_score > 75
+            severity = "CRITICAL" if risk_score > 85 else "HIGH" if risk_score > 75 else "MEDIUM"
+            
+            # ========== ATTACK DETECTION ==========
+            attack_indicators = {
+                'brute_force': int(df_features.iloc[0].get('brute_force_flag', 0)) == 1,
+                'process_scan': int(df_features.iloc[0].get('process_risk_flag', 0)) == 1,
+                'exfiltration': int(df_features.iloc[0].get('exfiltration_flag', 0)) == 1,
+                'anomaly': is_anomaly
+            }
+            
+            # ========== EXPLANATION GENERATION ==========
+            explanation_texts = []
+            
+            # Add risk factors
+            if df_features.iloc[0].get('brute_force_flag', 0) > 0:
+                explanation_texts.append(f"High failed login attempts detected (count: {log_event.get('failed_logins', 0)})")
+            
+            if df_features.iloc[0].get('exfiltration_flag', 0) > 0:
+                explanation_texts.append(f"Potential data exfiltration: high file access ({log_event.get('file_access_count', 0)}) + high downloads ({log_event.get('download_volume_mb', 0)} MB) + USB usage")
+            
+            if df_features.iloc[0].get('process_risk_flag', 0) > 0:
+                explanation_texts.append("Suspicious process detected (nmap/scan)")
+            
+            if is_anomaly:
+                explanation_texts.append("Behavior pattern deviates from user's baseline")
+            
+            if log_event.get('usb_usage', 0) > 0:
+                explanation_texts.append("USB device usage detected")
+            
+            if log_event.get('after_hours_activity', 0) > 0:
+                explanation_texts.append("Activity detected outside business hours")
+            
+            if log_event.get('resignation_flag', 0) > 0:
+                explanation_texts.append("User has submitted resignation")
+            
+            if log_event.get('recent_role_change', 0) > 0:
+                explanation_texts.append("Recent role change detected")
+            
+            # If no specific factors, add general explanation
+            if not explanation_texts:
+                explanation_texts.append(
+                    f"Risk classification based on {intent_label} behavior pattern"
+                )
+            
+            # ========== COMPILE RESULT ==========
+            result = RealtimeResult(
+                user_id=log_event.get('user_id', 'unknown'),
+                risk_score=float(risk_score),
+                risk_level=risk_level,
+                intent=intent_label,
+                intent_confidence=float(intent_confidence),
+                alert=alert,
+                severity=severity,
+                anomaly_score=float(anomaly_score[0]),
+                explanation=explanation_texts,
+                attack_indicators=attack_indicators,
+                timestamp=datetime.now().isoformat()
+            )
+            
+            return result
+            
+        except Exception as e:
+            print(f"Error processing real-time event: {str(e)}")
+            raise
+    
+    def _get_feature_matrix_for_models(
+        self, 
+        df: pd.DataFrame
+    ) -> Tuple[np.ndarray, List[str]]:
+        """
+        Extract feature matrix for model prediction.
+        
+        Args:
+            df: Processed feature DataFrame
+            
+        Returns:
+            Tuple of (feature matrix, feature names)
+        """
+        # Use the features from anomaly detector
+        available_features = [
+            f for f in self.anomaly_detector.features 
+            if f in df.columns
+        ]
+        
+        X = df[available_features].values
+        X = np.nan_to_num(X, nan=0.0)
+        
+        return X, available_features
     
     def run_full_pipeline(self) -> PipelineResult:
         """

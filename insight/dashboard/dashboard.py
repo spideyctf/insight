@@ -36,6 +36,57 @@ class DashboardCharts:
     }
     
     @staticmethod
+    def create_live_alert_feed(high_risk_users: List[Dict], max_items: int = 10) -> go.Figure:
+        """
+        Create a real-time alert feed visualization.
+        
+        Args:
+            high_risk_users: List of high-risk users
+            max_items: Maximum items to show
+            
+        Returns:
+            Plotly figure
+        """
+        users = high_risk_users[:max_items]
+        
+        if not users:
+            fig = go.Figure()
+            fig.add_annotation(
+                text="No alerts at this time",
+                xref="paper", yref="paper",
+                x=0.5, y=0.5, showarrow=False
+            )
+            return fig
+        
+        user_ids = [u['user_id'] for u in users]
+        risk_scores = [u['risk_score'] for u in users]
+        risk_levels = [u.get('risk_level', 'Unknown') for u in users]
+        
+        colors = [DashboardCharts.RISK_COLORS.get(l, '#95A5A6') for l in risk_levels]
+        
+        fig = go.Figure(data=[go.Bar(
+            y=user_ids,
+            x=risk_scores,
+            orientation='h',
+            marker_color=colors,
+            text=[f'{score:.1f}' for score in risk_scores],
+            textposition='auto',
+            hovertemplate='<b>%{y}</b><br>Risk Score: %{x:.2f}<extra></extra>'
+        )])
+        
+        fig.update_layout(
+            title='🚨 Live Alert Feed',
+            xaxis_title='Risk Score',
+            yaxis_title='User ID',
+            xaxis=dict(range=[0, 100]),
+            height=400,
+            margin=dict(l=100, r=20, t=50, b=40),
+            showlegend=False
+        )
+        
+        return fig
+    
+    @staticmethod
     def create_risk_gauge(risk_score: float, user_id: str) -> go.Figure:
         """
         Create a risk score gauge chart.
@@ -721,6 +772,328 @@ def save_dashboard(
         high_risk_users,
         feature_importance
     )
+    
+    with open(output_path, 'w', encoding='utf-8') as f:
+        f.write(html)
+    
+    return output_path
+
+
+def generate_realtime_dashboard_html(
+    api_url: str = "http://localhost:8000",
+    poll_interval_ms: int = 2000
+) -> str:
+    """
+    Generate a real-time dashboard HTML with live polling.
+    
+    Args:
+        api_url: Base URL of the API
+        poll_interval_ms: Polling interval in milliseconds
+        
+    Returns:
+        HTML string with live polling
+    """
+    html = f"""
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>InSight - Live Monitor</title>
+    <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
+    <style>
+        * {{
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }}
+        body {{
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #0F1419;
+            color: #ECF0F1;
+        }}
+        .header {{
+            background: linear-gradient(135deg, #2C3E50 0%, #34495E 100%);
+            color: white;
+            padding: 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }}
+        .header h1 {{
+            font-size: 28px;
+        }}
+        .status-badge {{
+            display: inline-block;
+            padding: 8px 16px;
+            border-radius: 20px;
+            background: #27AE60;
+            color: white;
+            font-size: 12px;
+            font-weight: bold;
+        }}
+        .status-badge.updating {{
+            animation: pulse 1s infinite;
+        }}
+        @keyframes pulse {{
+            0%, 100% {{ opacity: 1; }}
+            50% {{ opacity: 0.7; }}
+        }}
+        .dashboard {{
+            padding: 20px;
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 20px;
+            max-width: 1600px;
+            margin: 0 auto;
+        }}
+        .card {{
+            background: #1E2630;
+            border-radius: 8px;
+            border: 1px solid #2C3E50;
+            padding: 20px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+        }}
+        .card-full {{
+            grid-column: span 2;
+        }}
+        .card h2 {{
+            font-size: 16px;
+            margin-bottom: 15px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: #3498DB;
+        }}
+        .alert-feed {{
+            max-height: 400px;
+            overflow-y: auto;
+        }}
+        .alert-item {{
+            background: #0F1419;
+            border-left: 4px solid;
+            padding: 12px;
+            margin-bottom: 10px;
+            border-radius: 4px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }}
+        .alert-item.critical {{
+            border-color: #E74C3C;
+            background: rgba(231, 76, 60, 0.1);
+        }}
+        .alert-item.high {{
+            border-color: #E67E22;
+            background: rgba(230, 126, 34, 0.1);
+        }}
+        .alert-item.medium {{
+            border-color: #F1C40F;
+            background: rgba(241, 196, 15, 0.1);
+        }}
+        .alert-user {{
+            font-weight: bold;
+            font-size: 14px;
+        }}
+        .alert-score {{
+            background: #2C3E50;
+            padding: 6px 12px;
+            border-radius: 4px;
+            font-size: 12px;
+            font-family: monospace;
+        }}
+        .stats-row {{
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 20px;
+            margin-bottom: 20px;
+            padding: 0 20px;
+        }}
+        .stat-card {{
+            background: #1E2630;
+            border-radius: 8px;
+            border: 1px solid #2C3E50;
+            padding: 20px;
+            text-align: center;
+        }}
+        .stat-card h3 {{
+            font-size: 32px;
+            margin-bottom: 5px;
+        }}
+        .stat-card p {{
+            color: #95A5A6;
+            font-size: 12px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }}
+        .stat-card.critical h3 {{ color: #E74C3C; }}
+        .stat-card.high h3 {{ color: #E67E22; }}
+        .stat-card.medium h3 {{ color: #F1C40F; }}
+        .stat-card.low h3 {{ color: #2ECC71; }}
+        .error {{
+            background: #5D4037;
+            border: 1px solid #C62828;
+            color: #FFCDD2;
+            padding: 12px;
+            border-radius: 4px;
+            margin: 20px;
+        }}
+        #feed-container, #statsContainer {{
+            min-height: 200px;
+        }}
+        @media (max-width: 1200px) {{
+            .dashboard {{
+                grid-template-columns: 1fr;
+            }}
+            .card-full {{
+                grid-column: span 1;
+            }}
+            .stats-row {{
+                grid-template-columns: repeat(2, 1fr);
+            }}
+        }}
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div>
+            <h1>🛡️ InSight - Live Monitor</h1>
+            <p style="font-size: 12px; margin-top: 5px; opacity: 0.8;">Real-Time Insider Threat Detection</p>
+        </div>
+        <div class="status-badge updating">🔄 LIVE</div>
+    </div>
+    
+    <div class="stats-row" id="statsContainer">
+        <div class="stat-card">
+            <h3 id="statTotal">0</h3>
+            <p>Events Analyzed</p>
+        </div>
+        <div class="stat-card critical">
+            <h3 id="statCritical">0</h3>
+            <p>Critical Alerts</p>
+        </div>
+        <div class="stat-card high">
+            <h3 id="statHigh">0</h3>
+            <p>High Risk</p>
+        </div>
+        <div class="stat-card medium">
+            <h3 id="statMedium">0</h3>
+            <p>Medium Risk</p>
+        </div>
+    </div>
+    
+    <div class="dashboard">
+        <div class="card card-full">
+            <h2>📊 Real-Time Alert Feed</h2>
+            <div class="alert-feed" id="feed-container">
+                <p style="color: #95A5A6; text-align: center; padding: 20px;">Loading alerts...</p>
+            </div>
+        </div>
+    </div>
+    
+    <script>
+        const API_URL = "{api_url}";
+        const POLL_INTERVAL = {poll_interval_ms};
+        let lastUpdate = Date.now();
+        
+        async function fetchHighRiskUsers() {{
+            try {{
+                const response = await fetch(`${{API_URL}}/users/high-risk?threshold=50&limit=20`);
+                if (!response.ok) {{
+                    throw new Error(`HTTP ${{response.status}}`);
+                }}
+                return await response.json();
+            }} catch (error) {{
+                console.error('Error fetching high-risk users:', error);
+                return null;
+            }}
+        }}
+        
+        async function fetchRiskDistribution() {{
+            try {{
+                const response = await fetch(`${{API_URL}}/stats/risk-distribution`);
+                if (!response.ok) {{
+                    throw new Error(`HTTP ${{response.status}}`);
+                }}
+                return await response.json();
+            }} catch (error) {{
+                console.error('Error fetching risk distribution:', error);
+                return null;
+            }}
+        }}
+        
+        async function updateDashboard() {{
+            const riskData = await fetchRiskDistribution();
+            const usersData = await fetchHighRiskUsers();
+            
+            if (!riskData || !usersData) {{
+                document.getElementById('feed-container').innerHTML = 
+                    '<div class="error">⚠️ Cannot connect to API. Is it running on {api_url}?</div>';
+                return;
+            }}
+            
+            // Update stats
+            const dist = riskData.distribution || {{}};
+            const total = riskData.total_analyzed || 0;
+            
+            document.getElementById('statTotal').textContent = total;
+            document.getElementById('statCritical').textContent = dist['Critical'] || 0;
+            document.getElementById('statHigh').textContent = dist['High'] || 0;
+            document.getElementById('statMedium').textContent = dist['Medium'] || 0;
+            
+            // Update alert feed
+            const users = usersData.users || [];
+            if (users.length === 0) {{
+                document.getElementById('feed-container').innerHTML = 
+                    '<p style="color: #95A5A6; text-align: center; padding: 20px;">No alerts at this time</p>';
+                return;
+            }}
+            
+            let html = '';
+            for (const user of users) {{
+                const severity = user.risk_score > 85 ? 'critical' : user.risk_score > 75 ? 'high' : 'medium';
+                html += `
+                    <div class="alert-item ${{severity}}">
+                        <div class="alert-user">
+                            ${{user.user_id}}<br/>
+                            <span style="font-size: 11px; color: #95A5A6;">Intent: ${{user.intent}}</span>
+                        </div>
+                        <div class="alert-score">${{user.risk_score.toFixed(1)}}</div>
+                    </div>
+                `;
+            }}
+            document.getElementById('feed-container').innerHTML = html;
+            lastUpdate = Date.now();
+        }}
+        
+        // Initial load
+        updateDashboard();
+        
+        // Poll for updates
+        setInterval(updateDashboard, POLL_INTERVAL);
+    </script>
+</body>
+</html>
+"""
+    return html
+
+
+def save_realtime_dashboard(
+    output_path: str,
+    api_url: str = "http://localhost:8000",
+    poll_interval_ms: int = 2000
+) -> str:
+    """
+    Save a real-time dashboard HTML file.
+    
+    Args:
+        output_path: Path to save the HTML file
+        api_url: Base URL of the API
+        poll_interval_ms: Polling interval in milliseconds
+        
+    Returns:
+        Path to saved file
+    """
+    html = generate_realtime_dashboard_html(api_url, poll_interval_ms)
     
     with open(output_path, 'w', encoding='utf-8') as f:
         f.write(html)

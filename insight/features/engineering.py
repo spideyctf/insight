@@ -176,6 +176,72 @@ class FeatureEngineer:
         
         return df
     
+    def _compute_attack_specific_flags(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Compute attack-specific feature flags for threat detection.
+        
+        Detects:
+        - Brute Force attacks (high failed login attempts)
+        - Nmap Scan (process detection)
+        - Data Exfiltration (high file access + download + usb)
+        
+        Args:
+            df: Input DataFrame
+            
+        Returns:
+            DataFrame with attack flags
+        """
+        df = df.copy()
+        
+        # ========== BRUTE FORCE ATTACK DETECTION ==========
+        # High failed login attempts threshold
+        failed_logins_threshold = df['failed_logins'].quantile(0.85)
+        df['brute_force_flag'] = (df['failed_logins'] > failed_logins_threshold).astype(int)
+        
+        # Brute force score (normalized)
+        df['brute_force_score'] = self._normalize(df['failed_logins'])
+        
+        # ========== NMAP SCAN DETECTION ==========
+        # Check for 'nmap' or 'scan' process indicators
+        # This would be populated if process name is captured in logs
+        if 'process_name' in df.columns:
+            df['process_risk_flag'] = (
+                df['process_name'].str.contains('nmap', case=False, na=False) |
+                df['process_name'].str.contains('scan', case=False, na=False) |
+                df['process_name'].str.contains('enum', case=False, na=False)
+            ).astype(int)
+        else:
+            # Fallback: infer from access pattern anomalies
+            df['process_risk_flag'] = 0
+        
+        # ========== DATA EXFILTRATION DETECTION ==========
+        # Multiple indicators combined
+        file_access_threshold = df['file_access_count'].quantile(0.80)
+        download_threshold = df['download_volume_mb'].quantile(0.80)
+        
+        # Exfiltration flag: high file access + high download + usb
+        df['exfiltration_flag'] = (
+            (df['file_access_count'] > file_access_threshold) &
+            (df['download_volume_mb'] > download_threshold) &
+            (df['usb_usage'] > 0)
+        ).astype(int)
+        
+        # Exfiltration score: weighted combination
+        df['exfiltration_score'] = (
+            0.4 * self._normalize(df['file_access_count']) +
+            0.4 * self._normalize(df['download_volume_mb']) +
+            0.2 * df['usb_usage']
+        )
+        
+        # Combined attack risk
+        df['attack_risk_score'] = (
+            0.35 * df['brute_force_score'] +
+            0.30 * df.get('process_risk_flag', 0) +
+            0.35 * df['exfiltration_score']
+        )
+        
+        return df
+    
     def _normalize(self, series: pd.Series) -> pd.Series:
         """
         Normalize a series to [0, 1] range.
@@ -261,6 +327,7 @@ class FeatureEngineer:
         df = self._compute_access_features(df)
         df = self._compute_risk_indicators(df)
         df = self._compute_behavioral_scores(df)
+        df = self._compute_attack_specific_flags(df)
         df = self._compute_user_baseline_features(df)
         
         return df
@@ -290,6 +357,12 @@ class FeatureEngineer:
             'activity_volume_score', 'time_anomaly_score',
             'access_anomaly_score', 'context_risk_score',
             'combined_behavioral_score',
+            
+            # Attack-specific flags
+            'brute_force_flag', 'brute_force_score',
+            'process_risk_flag',
+            'exfiltration_flag', 'exfiltration_score',
+            'attack_risk_score',
             
             # Baseline features
             'file_access_count_deviation', 'file_access_count_above_baseline',
