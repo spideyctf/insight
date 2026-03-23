@@ -196,17 +196,25 @@ class LinuxLogCollector(SystemLogCollector):
         logs = []
         
         # Collect from syslog
-        logs.extend(self._read_log_file(self.syslog_path, 'syslog'))
+        logger.info(f"DEBUG: Checking syslog at {self.syslog_path}")
+        syslog_logs = self._read_log_file(self.syslog_path, 'syslog')
+        logger.info(f"DEBUG: Got {len(syslog_logs)} logs from syslog")
+        logs.extend(syslog_logs)
         
         # Collect from auth log
-        logs.extend(self._read_log_file(self.auth_path, 'auth'))
+        logger.info(f"DEBUG: Checking auth log at {self.auth_path}")
+        auth_logs = self._read_log_file(self.auth_path, 'auth')
+        logger.info(f"DEBUG: Got {len(auth_logs)} logs from auth")
+        logs.extend(auth_logs)
         
         # Collect from common application logs
         if os.path.exists('/var/log/apache2/access.log'):
-            logs.extend(self._read_log_file('/var/log/apache2/access.log', 'apache'))
+            apache_logs = self._read_log_file('/var/log/apache2/access.log', 'apache')
+            logs.extend(apache_logs)
         
         if os.path.exists('/var/log/nginx/access.log'):
-            logs.extend(self._read_log_file('/var/log/nginx/access.log', 'nginx'))
+            nginx_logs = self._read_log_file('/var/log/nginx/access.log', 'nginx')
+            logs.extend(nginx_logs)
         
         return logs
     
@@ -216,12 +224,16 @@ class LinuxLogCollector(SystemLogCollector):
         
         try:
             if not os.path.exists(filepath):
+                logger.warning(f"DEBUG: File does not exist: {filepath}")
                 return logs
+            
+            logger.info(f"DEBUG: File exists, attempting to read: {filepath}")
             
             with open(filepath, 'r', errors='ignore') as f:
                 # Read last 500 lines
                 try:
                     lines = f.readlines()[-500:]
+                    logger.info(f"DEBUG: Read {len(lines)} lines from {filepath}")
                 except:
                     lines = []
             
@@ -231,8 +243,8 @@ class LinuxLogCollector(SystemLogCollector):
                     if parsed:
                         logs.append(parsed)
         
-        except PermissionError:
-            logger.warning(f"Permission denied reading {filepath}")
+        except PermissionError as pe:
+            logger.warning(f"Permission denied reading {filepath}: {pe}")
         except Exception as e:
             logger.error(f"Error reading {filepath}: {e}")
         
