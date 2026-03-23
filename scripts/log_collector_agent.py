@@ -38,6 +38,7 @@ import logging
 import platform
 import argparse
 import threading
+import subprocess
 from datetime import datetime, timedelta
 from typing import List, Dict, Any, Optional
 from pathlib import Path
@@ -190,12 +191,30 @@ class LinuxLogCollector(SystemLogCollector):
         self.syslog_path = '/var/log/syslog'
         self.auth_path = '/var/log/auth.log'
         self.last_line_position = {}
+        
+        # Check for journalctl (systemd)
+        self.has_journalctl = self._check_journalctl()
+    
+    def _check_journalctl(self) -> bool:
+        """Check if journalctl is available (systemd systems)."""
+        try:
+            result = subprocess.run(['which', 'journalctl'], capture_output=True)
+            return result.returncode == 0
+        except:
+            return False
     
     def get_logs(self) -> List[Dict[str, Any]]:
         """Get Linux system logs."""
         logs = []
         
-        # Collect from syslog
+        # Try journalctl first (systemd - applies to modern Linux including Kali)
+        if self.has_journalctl:
+            logger.info("DEBUG: Collecting logs from journalctl (systemd)")
+            journalctl_logs = self._get_journalctl_logs()
+            logger.info(f"DEBUG: Got {len(journalctl_logs)} logs from journalctl")
+            logs.extend(journalctl_logs)
+        
+        # Fall back to traditional log files
         logger.info(f"DEBUG: Checking syslog at {self.syslog_path}")
         syslog_logs = self._read_log_file(self.syslog_path, 'syslog')
         logger.info(f"DEBUG: Got {len(syslog_logs)} logs from syslog")
@@ -208,13 +227,46 @@ class LinuxLogCollector(SystemLogCollector):
         logs.extend(auth_logs)
         
         # Collect from common application logs
-        if os.path.exists('/var/log/apache2/access.log'):
-            apache_logs = self._read_log_file('/var/log/apache2/access.log', 'apache')
-            logs.extend(apache_logs)
+        app_log_paths = [
+            ('/var/log/dpkg.log', 'dpkg'),
+            ('/var/log/apt/history.log', 'apt'),
+            ('/var/log/boot.log', 'boot'),
+            ('/var/log/apache2/access.log', 'apache'),
+            ('/var/log/nginx/access.log', 'nginx'),
+        ]
         
-        if os.path.exists('/var/log/nginx/access.log'):
-            nginx_logs = self._read_log_file('/var/log/nginx/access.log', 'nginx')
-            logs.extend(nginx_logs)
+        for path, log_type in app_log_paths:
+            if os.path.exists(path):
+                app_logs = self._read_log_file(path, log_type)
+                logs.extend(app_logs)
+        
+        return logs
+    
+    def _get_journalctl_logs(self) -> List[Dict[str, Any]]:
+        """Get logs from journalctl (systemd)."""
+        logs = []
+        
+        try:
+            # Get last 500 lines from journalctl
+            result = subprocess.run(
+                ['journalctl', '--since', '1 hour ago', '-n', '500', '--no-pager'],
+                capture_output=True,
+                text=True,
+                timeout=5
+            )
+            
+            if result.returncode != 0:
+                logger.warning(f"journalctl failed: {result.stderr}")
+                return logs
+            
+            for line in result.stdout.split('\n'):
+                if line.strip():
+                    parsed = self._parse_log_line(line, 'journalctl')
+                    if parsed:
+                        logs.append(parsed)
+        
+        except Exception as e:
+            logger.error(f"Error reading journalctl: {e}")
         
         return logs
     
