@@ -21,7 +21,11 @@ import requests
 import json
 from datetime import datetime
 from typing import List, Dict, Any
-from tabulate import tabulate if "__name__" == "__main__" else None
+
+try:
+    from tabulate import tabulate
+except ImportError:
+    tabulate = None
 
 class RemoteLogViewer:
     """Interactive viewer for remote logs."""

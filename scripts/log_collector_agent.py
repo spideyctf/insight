@@ -487,12 +487,16 @@ class RemoteLogAgent:
                 'logs': logs
             }
             
+            logger.info(f"DEBUG: Attempting to send {len(logs)} logs to {self.ingest_url}")
+            
             response = self.session.post(
                 self.ingest_url,
                 json=payload,
                 timeout=10,
                 verify=False if self.use_ssl else True  # TODO: Use proper cert validation
             )
+            
+            logger.info(f"DEBUG: Response status: {response.status_code}")
             
             if response.status_code == 200:
                 logger.info(f"✅ Sent {len(logs)} logs successfully")
@@ -501,12 +505,14 @@ class RemoteLogAgent:
                 logger.warning(f"⚠ API returned {response.status_code}: {response.text}")
                 return False
         
-        except requests.exceptions.ConnectionError:
+        except requests.exceptions.ConnectionError as e:
             logger.warning(f"⚠ Cannot connect to API. Buffering logs ({len(self.log_buffer)}/{self.buffer_size})")
+            logger.debug(f"Connection error: {e}")
             return False
         
         except Exception as e:
             logger.error(f"Error sending logs: {e}")
+            logger.debug(f"Exception details: {type(e).__name__}: {str(e)}")
             return False
     
     def buffer_logs(self, logs: List[Dict[str, Any]]):
@@ -538,6 +544,7 @@ class RemoteLogAgent:
             try:
                 # Collect logs
                 logs = self.collect_logs()
+                logger.info(f"DEBUG: Collected {len(logs)} logs")
                 
                 if logs:
                     # Try to send immediately
@@ -547,6 +554,8 @@ class RemoteLogAgent:
                     
                     # Try to flush buffer
                     self.flush_buffer()
+                else:
+                    logger.info(f"DEBUG: No logs collected this interval")
                 
                 time.sleep(self.collection_interval)
             
