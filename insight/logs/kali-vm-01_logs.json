@@ -197,5 +197,200 @@
       ],
       "timestamp": "2026-03-24T21:40:21.291547"
     }
+  },
+  {
+    "source": "linux_syslog",
+    "message": "Mar 24 12:59:34 bb sudo[81145]: pam_unix(sudo:session): session opened for user root(uid=0) by bb(uid=1000)",
+    "timestamp": "2026-03-24T12:59:35.122367",
+    "severity": "MEDIUM",
+    "logfile": "journalctl",
+    "device_id": "kali-vm-01",
+    "hostname": "bb",
+    "event_id": null,
+    "user": null,
+    "extra": null,
+    "os": "Linux",
+    "ingested_at": "2026-03-24T22:29:35.746231",
+    "analysis": {
+      "risk_score": 11.757346745315191,
+      "risk_level": "Low",
+      "intent_code": 0,
+      "intent_label": "Normal",
+      "intent_confidence": 0.7394843882739515,
+      "anomaly_score": 0.2,
+      "anomaly_label": "normal",
+      "explanations": [
+        "Risk classification: Low (11.8/100)",
+        "Privilege escalation or elevated access attempt",
+        "Primary concern: Anomaly detection score"
+      ],
+      "factors": [
+        {
+          "factor": "Anomaly detection score",
+          "score": 8.278377968767288
+        },
+        {
+          "factor": "Intent: Normal",
+          "score": 2.957937553095806
+        }
+      ],
+      "timestamp": "2026-03-24T22:29:35.746231"
+    }
+  },
+  {
+    "source": "linux_syslog",
+    "message": "Mar 24 13:01:36 bb sudo[82130]:       bb : TTY=pts/1 ; PWD=/home/bb ; USER=root ; COMMAND=/usr/bin/chmod 777 /etc/hosts",
+    "timestamp": "2026-03-24T13:01:57.215435",
+    "severity": "MEDIUM",
+    "logfile": null,
+    "device_id": "kali-vm-01",
+    "hostname": "bb",
+    "event_id": null,
+    "user": null,
+    "extra": null,
+    "os": "Linux",
+    "ingested_at": "2026-03-24T22:31:57.687537",
+    "analysis": {
+      "risk_score": 11.757346745315191,
+      "risk_level": "Low",
+      "intent_code": 0,
+      "intent_label": "Normal",
+      "intent_confidence": 0.7394843882739515,
+      "anomaly_score": 0.2,
+      "anomaly_label": "normal",
+      "explanations": [
+        "Risk classification: Low (11.8/100)",
+        "Privilege escalation or elevated access attempt",
+        "Primary concern: Anomaly detection score"
+      ],
+      "factors": [
+        {
+          "factor": "Anomaly detection score",
+          "score": 8.278377968767288
+        },
+        {
+          "factor": "Intent: Normal",
+          "score": 2.957937553095806
+        }
+      ],
+      "timestamp": "2026-03-24T22:31:57.687537"
+    }
+  },
+  {
+    "source": "linux_syslog",
+    "message": "Mar 24 13:01:36 bb sudo[82130]: pam_unix(sudo:session): session opened for user root(uid=0) by bb(uid=1000)",
+    "timestamp": "2026-03-24T13:01:57.215437",
+    "severity": "MEDIUM",
+    "logfile": null,
+    "device_id": "kali-vm-01",
+    "hostname": "bb",
+    "event_id": null,
+    "user": null,
+    "extra": null,
+    "os": "Linux",
+    "ingested_at": "2026-03-24T22:31:57.740326",
+    "analysis": {
+      "risk_score": 11.757346745315191,
+      "risk_level": "Low",
+      "intent_code": 0,
+      "intent_label": "Normal",
+      "intent_confidence": 0.7394843882739517,
+      "anomaly_score": 0.2,
+      "anomaly_label": "normal",
+      "explanations": [
+        "Risk classification: Low (11.8/100)",
+        "Privilege escalation or elevated access attempt",
+        "Primary concern: Anomaly detection score"
+      ],
+      "factors": [
+        {
+          "factor": "Anomaly detection score",
+          "score": 8.278377968767288
+        },
+        {
+          "factor": "Intent: Normal",
+          "score": 2.9579375530958067
+        }
+      ],
+      "timestamp": "2026-03-24T22:31:57.740326"
+    }
+  },
+  {
+    "source": "linux_syslog",
+    "message": "Mar 24 13:01:39 bb sudo[82179]:       bb : TTY=pts/1 ; PWD=/home/bb ; USER=root ; COMMAND=/usr/bin/chmod 777 /etc/hosts",
+    "timestamp": "2026-03-24T13:01:57.215441",
+    "severity": "MEDIUM",
+    "logfile": null,
+    "device_id": "kali-vm-01",
+    "hostname": "bb",
+    "event_id": null,
+    "user": null,
+    "extra": null,
+    "os": "Linux",
+    "ingested_at": "2026-03-24T22:31:57.793813",
+    "analysis": {
+      "risk_score": 11.757346745315191,
+      "risk_level": "Low",
+      "intent_code": 0,
+      "intent_label": "Normal",
+      "intent_confidence": 0.7394843882739517,
+      "anomaly_score": 0.2,
+      "anomaly_label": "normal",
+      "explanations": [
+        "Risk classification: Low (11.8/100)",
+        "Privilege escalation or elevated access attempt",
+        "Primary concern: Anomaly detection score"
+      ],
+      "factors": [
+        {
+          "factor": "Anomaly detection score",
+          "score": 8.278377968767288
+        },
+        {
+          "factor": "Intent: Normal",
+          "score": 2.9579375530958067
+        }
+      ],
+      "timestamp": "2026-03-24T22:31:57.793813"
+    }
+  },
+  {
+    "source": "linux_syslog",
+    "message": "Mar 24 13:01:39 bb sudo[82179]: pam_unix(sudo:session): session opened for user root(uid=0) by bb(uid=1000)",
+    "timestamp": "2026-03-24T13:01:57.215444",
+    "severity": "MEDIUM",
+    "logfile": null,
+    "device_id": "kali-vm-01",
+    "hostname": "bb",
+    "event_id": null,
+    "user": null,
+    "extra": null,
+    "os": "Linux",
+    "ingested_at": "2026-03-24T22:31:57.846183",
+    "analysis": {
+      "risk_score": 11.757346745315191,
+      "risk_level": "Low",
+      "intent_code": 0,
+      "intent_label": "Normal",
+      "intent_confidence": 0.7394843882739515,
+      "anomaly_score": 0.2,
+      "anomaly_label": "normal",
+      "explanations": [
+        "Risk classification: Low (11.8/100)",
+        "Privilege escalation or elevated access attempt",
+        "Primary concern: Anomaly detection score"
+      ],
+      "factors": [
+        {
+          "factor": "Anomaly detection score",
+          "score": 8.278377968767288
+        },
+        {
+          "factor": "Intent: Normal",
+          "score": 2.957937553095806
+        }
+      ],
+      "timestamp": "2026-03-24T22:31:57.846183"
+    }
   }
 ]
