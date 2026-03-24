@@ -397,7 +397,49 @@ class RemoteLogAgent:
     - Network resilience with local buffering
     - Batch log transmission
     - Authentication and encryption
+    - Security-focused log filtering to reduce noise
     """
+    
+    # Security-relevant keywords - logs containing these are kept
+    SECURITY_KEYWORDS = [
+        # Authentication events
+        'auth', 'login', 'sudo', 'su ', 'password', 'failed', 'failure',
+        'denied', 'permission', 'unauthorized', 'invalid', 'error',
+        'authentication', 'session', 'ssh', 'sshd', 'pam',
+        # Process/execution events
+        'executed', 'command', 'bash', 'shell', 'exec', 'spawn',
+        'process', 'started', 'killed', 'crashed', 'exit', 'signal',
+        # File/permission events
+        'file', 'chmod', 'chown', 'access', 'write', 'read',
+        'created', 'deleted', 'modified', 'removed',
+        # Network events
+        'connection', 'port', 'address', 'tcp', 'udp', 'socket',
+        'connect', 'listen', 'accept', 'network', 'ip', 'address',
+        # Service/application events
+        'service', 'started', 'stopped', 'restarted', 'enabled', 'disabled',
+        'installed', 'removed', 'upgraded', 'package', 'apt', 'dpkg',
+        # Security-specific
+        'attack', 'intrusion', 'breach', 'threat', 'exploit', 'vulnerability',
+        'certificate', 'ssl', 'tls', 'encryption', 'key',
+        # Suspicious activity
+        'warning', 'critical', 'alert', 'suspicious', 'abnormal',
+        'anomaly', 'unusual', 'unexpected'
+    ]
+    
+    # Keywords to exclude (noise filters)
+    NOISE_KEYWORDS = [
+        # Kernel events
+        'kernel', 'kvm', 'nmi', 'memory', 'scheduling', 'cpu', 'irq',
+        'smmu', 'paging', 'swap', 'oom', 'page', 'cache',
+        # Routine system messages
+        'heartbeat', 'keepalive', 'health', 'probe', 'init',
+        'systemd', 'upstart', 'cron', 'timer', 'periodic',
+        # Library/framework chatter
+        'debug', 'trace', 'verbose', 'info', 'telemetry',
+        # Hardware events
+        'temperature', 'fan', 'battery', 'acpi', 'pci', 'usb',
+        'hardware', 'device', 'peripheral'
+    ]
     
     def __init__(
         self,
@@ -516,18 +558,71 @@ class RemoteLogAgent:
         
         return session
     
+    def _is_security_relevant(self, log_entry: Dict[str, Any]) -> bool:
+        """
+        Check if a log entry contains security-relevant information.
+        
+        Filters out kernel noise and routine system messages while keeping
+        authentication, process, file access, network, and application events.
+        
+        Args:
+            log_entry: Log entry dict with 'message' key
+            
+        Returns:
+            True if log is security-relevant, False if it's noise
+        """
+        message = log_entry.get('message', '').lower()
+        
+        if not message:
+            return False
+        
+        # Check against noise keywords first - REJECT if noise
+        for keyword in self.NOISE_KEYWORDS:
+            if keyword in message:
+                return False
+        
+        # Check for security keywords - ACCEPT if found
+        for keyword in self.SECURITY_KEYWORDS:
+            if keyword in message:
+                return True
+        
+        # Keep logs from auth and application log files even if no keywords match
+        log_type = log_entry.get('log_type', '').lower()
+        if log_type in ['auth', 'dpkg', 'apt', 'apache', 'nginx']:
+            return True
+        
+        logfile = log_entry.get('logfile', '').lower()
+        if 'auth' in logfile or 'app' in logfile:
+            return True
+        
+        # Default: reject (too noisy otherwise)
+        return False
+    
     def collect_logs(self) -> List[Dict[str, Any]]:
-        """Collect logs from all collectors."""
+        """Collect logs from all collectors with security filtering."""
         all_logs = []
+        filtered_count = 0
         
         for collector in self.collectors:
             try:
                 logs = collector.get_logs()
-                all_logs.extend(logs)
+                
+                # Apply security filter
+                for log in logs:
+                    if self._is_security_relevant(log):
+                        all_logs.append(log)
+                    else:
+                        filtered_count += 1
+                        
             except Exception as e:
                 logger.error(f"Error in {collector.__class__.__name__}: {e}")
         
+        if filtered_count > 0:
+            logger.info(f"[FILTER] Kept {len(all_logs)} security-relevant logs, "
+                       f"filtered out {filtered_count} noise events")
+        
         return all_logs
+
     
     def send_logs(self, logs: List[Dict[str, Any]]) -> bool:
         """

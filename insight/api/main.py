@@ -11,9 +11,18 @@ from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Any
 from datetime import datetime
 import uvicorn
+import asyncio
+import aiofiles
+import json
+import os
+from collections import defaultdict
+from time import time
 
 # Import realtime ML pipeline
 from insight.pipeline.realtime import get_realtime_pipeline
+
+# Import production SOC log filter
+from scripts.log_filter_soc import SOCLogFilter, detect_brute_force_attack, detect_privilege_escalation_chain
 
 # Pydantic models for request/response
 class UserActivityInput(BaseModel):
@@ -180,11 +189,28 @@ class ModelState:
         
         # Remote log collection
         self.logs_directory = "insight/logs"
-        self.device_logs = {}  # In-memory cache of logs by device
+        self.device_logs = {}  # In-memory cache of logs by device (max 5000 per device)
         self.device_metadata = {}  # Track device info (hostname, os, etc.)
+        self.max_logs_per_device = 5000  # Memory limit per device
+        
+        # Write batching: queue logs and write in batches
+        self.write_queue = defaultdict(list)  # device_id -> [logs]
+        self.last_write_time = defaultdict(lambda: time())  # device_id -> timestamp
+        self.write_batch_size = 100  # Write every 100 logs or 30 seconds
+        self.write_timeout = 30  # seconds
+        self.write_lock = asyncio.Lock() if asyncio.get_event_loop() else None
+        
+        # Reusable pipeline
+        self.realtime_pipeline = None
+        
+        # Production SOC log filter (replaces simple keyword filtering)
+        self.soc_filter = SOCLogFilter(verbosity=1)
+        
+        # Request rate limiting
+        self.request_times = defaultdict(list)  # device_id -> [timestamps]
+        self.max_requests_per_minute = 60  # Max requests per device per minute
         
         # Create logs directory
-        import os
         os.makedirs(self.logs_directory, exist_ok=True)
 
 model_state = ModelState()
@@ -193,6 +219,106 @@ model_state = ModelState()
 def get_model_state() -> ModelState:
     """Get the current model state."""
     return model_state
+
+
+def check_rate_limit(device_id: str, max_per_minute: int = 60) -> bool:
+    """
+    Check if device has exceeded rate limit.
+    
+    Args:
+        device_id: Device identifier
+        max_per_minute: Max requests allowed per minute
+        
+    Returns:
+        True if allowed, False if rate limited
+    """
+    state = get_model_state()
+    current_time = time()
+    
+    # Remove old timestamps (older than 1 minute)
+    state.request_times[device_id] = [
+        t for t in state.request_times[device_id] 
+        if current_time - t < 60
+    ]
+    
+    # Check if limit exceeded
+    if len(state.request_times[device_id]) >= max_per_minute:
+        return False
+    
+    # Add current request
+    state.request_times[device_id].append(current_time)
+    return True
+
+
+async def write_logs_to_disk(device_id: str, logs: List[Dict[str, Any]]):
+    """
+    Asynchronously write logs to disk with compact JSON format.
+    
+    Args:
+        device_id: Device identifier
+        logs: Logs to write
+    """
+    if not logs:
+        return
+    
+    state = get_model_state()
+    log_file = os.path.join(state.logs_directory, f"{device_id}_logs.json")
+    
+    try:
+        # Use compact JSON (no indent) for size/speed optimization
+        json_data = json.dumps(logs, default=str)
+        
+        async with aiofiles.open(log_file, 'w') as f:
+            await f.write(json_data)
+            
+    except Exception as e:
+        print(f"[ERROR] Failed to write logs for {device_id}: {e}")
+
+
+async def flush_write_queue(device_id: str, force: bool = False):
+    """
+    Flush queued logs to disk if batch size reached or timeout exceeded.
+    
+    Args:
+        device_id: Device identifier
+        force: Force write regardless of batch size
+    """
+    state = get_model_state()
+    
+    if device_id not in state.write_queue:
+        return
+    
+    queue = state.write_queue[device_id]
+    if not queue:
+        return
+    
+    # Check if should write
+    should_write = (
+        force or 
+        len(queue) >= state.write_batch_size or
+        (time() - state.last_write_time[device_id]) > state.write_timeout
+    )
+    
+    if should_write and queue:
+        # Append to existing logs
+        if device_id not in state.device_logs:
+            state.device_logs[device_id] = []
+        
+        # Add queued logs
+        state.device_logs[device_id].extend(queue)
+        
+        # Trim to max size (keep most recent)
+        if len(state.device_logs[device_id]) > state.max_logs_per_device:
+            state.device_logs[device_id] = state.device_logs[device_id][-state.max_logs_per_device:]
+        
+        # Write to disk asynchronously
+        await write_logs_to_disk(device_id, state.device_logs[device_id])
+        
+        # Clear queue
+        state.write_queue[device_id] = []
+        state.last_write_time[device_id] = time()
+        
+        print(f"[INFO] Flushed {len(queue)} logs to disk for {device_id}")
 
 
 @app.on_event("startup")
@@ -221,21 +347,21 @@ async def startup_event():
         if os.path.exists(preprocessor_path):
             state.preprocessor = DataPreprocessor()
             state.preprocessor.load(preprocessor_path)
-            print(f"  ✓ Loaded preprocessor from {preprocessor_path}")
+            print(f"  [OK] Loaded preprocessor from {preprocessor_path}")
         
         # Load anomaly detector
         anomaly_path = os.path.join(model_dir, "anomaly_detector.joblib")
         if os.path.exists(anomaly_path):
             state.anomaly_detector = AnomalyDetector()
             state.anomaly_detector.load(anomaly_path)
-            print(f"  ✓ Loaded anomaly detector from {anomaly_path}")
+            print(f"  [OK] Loaded anomaly detector from {anomaly_path}")
         
         # Load intent classifier
         classifier_path = os.path.join(model_dir, "intent_classifier.joblib")
         if os.path.exists(classifier_path):
             state.intent_classifier = IntentClassifier()
             state.intent_classifier.load(classifier_path)
-            print(f"  ✓ Loaded intent classifier from {classifier_path}")
+            print(f"  [OK] Loaded intent classifier from {classifier_path}")
         
         # Initialize other components
         state.risk_engine = RiskScoringEngine()
@@ -247,21 +373,28 @@ async def startup_event():
                     model=state.intent_classifier.model,
                     feature_names=state.intent_classifier.features
                 )
-                print(f"  ✓ Initialized SHAP explainer")
+                print(f"  [OK] Initialized SHAP explainer")
         except Exception as e:
-            print(f"  ⚠️  Could not initialize SHAP explainer: {e}")
+            print(f"  [WARN] Could not initialize SHAP explainer: {e}")
             state.explainer = None
+        
+        # Initialize reusable pipeline
+        from insight.pipeline.realtime import RealtimePipeline
+        state.realtime_pipeline = RealtimePipeline()
+        state.realtime_pipeline.anomaly_detector = state.anomaly_detector
+        state.realtime_pipeline.intent_classifier = state.intent_classifier
+        print(f"  [OK] Initialized reusable realtime pipeline")
         
         # Mark as loaded
         if state.preprocessor and state.anomaly_detector and state.intent_classifier:
             state.is_loaded = True
             state.last_training = datetime.now().isoformat()
-            print(f"✅ All models loaded successfully!")
+            print(f"[SUCCESS] All models loaded successfully!")
         else:
-            print("⚠️  Some models are missing")
+            print("[WARN] Some models are missing")
     
     except Exception as e:
-        print(f"⚠️  Error loading models: {e}")
+        print(f"[WARN] Error loading models: {e}")
         import traceback
         traceback.print_exc()
     
@@ -274,15 +407,16 @@ async def startup_event():
             if filename.endswith('_logs.json'):
                 filepath = os.path.join(logs_dir, filename)
                 try:
-                    with open(filepath, 'r') as f:
-                        logs_data = json.load(f)
+                    async with aiofiles.open(filepath, 'r') as f:
+                        content = await f.read()
+                        logs_data = json.loads(content)
                     
                     # Extract device_id from filename (e.g., "kaliVM_logs.json" -> "kaliVM")
                     device_id = filename.replace('_logs.json', '')
                     
-                    # Store logs
+                    # Store logs (limit to max_logs_per_device)
                     if isinstance(logs_data, list):
-                        state.device_logs[device_id] = logs_data
+                        state.device_logs[device_id] = logs_data[-state.max_logs_per_device:]
                     
                     # Extract and store device metadata from logs
                     if logs_data and len(logs_data) > 0:
@@ -293,14 +427,14 @@ async def startup_event():
                             'device_id': device_id
                         }
                     
-                    print(f"  ✓ Loaded {len(logs_data)} logs from {filename}")
+                    print(f"  [OK] Loaded {len(logs_data)} logs from {filename}")
                 except Exception as e:
-                    print(f"  ✗ Error loading {filename}: {e}")
+                    print(f"  [ERROR] Error loading {filename}: {e}")
         
         total_logs = sum(len(logs) for logs in state.device_logs.values())
-        print(f"✓ Total logs loaded: {total_logs} from {len(state.device_logs)} devices")
+        print(f"[OK] Total logs loaded: {total_logs} from {len(state.device_logs)} devices")
     
-    print("\n✅ InSight API ready to serve requests")
+    print("\n[SUCCESS] InSight API ready to serve requests")
 
 
 @app.get("/", tags=["General"])
@@ -683,101 +817,246 @@ async def get_risk_distribution():
 # Remote Log Collection Endpoints
 # ============================================================
 
-@app.post("/api/logs/ingest", response_model=RemoteLogIngestResponse, tags=["Logs"])
-async def ingest_remote_logs(request: RemoteLogIngestRequest):
+async def _process_logs_background(
+    logs_data: List[Dict[str, Any]], 
+    device_id: str, 
+    hostname: str, 
+    os: str
+):
     """
-    Ingest logs from remote devices and run ML pipeline.
+    Background task: Analyze logs through ML pipeline with batching and async I/O.
     
-    Each log is:
-    1. Parsed into features
-    2. Run through anomaly detection model
-    3. Run through intent classification model
-    4. Scored for risk
-    5. Explained with SHAP
+    Optimizations:
+    - Reuses single pipeline instance (no recreation)
+    - Batches disk writes (write every 100 logs or 30 seconds)
+    - Uses async file I/O (doesn't block threads)
+    - Compact JSON format (no indent)
+    - Memory-limited per device (5000 max logs)
+    """
+    state = get_model_state()
+    
+    try:
+        logs_to_store = []
+        analysis_count = 0
+        attack_alerts = []
+        
+        # Use reusable pipeline if available
+        pipeline = state.realtime_pipeline if state.is_loaded else None
+        
+        # ============================================================
+        # STEP 1: Apply SOC filtering (strict whitelist-based)
+        # Replaces simple keyword filtering with production system
+        # ============================================================
+        print(f"[FILTER] Applying SOC filter to {len(logs_data)} logs from {device_id}")
+        filtered_logs, security_contexts = state.soc_filter.filter_logs(logs_data)
+        
+        print(f"[FILTER] SOC filter kept {len(filtered_logs)} security-relevant logs, "
+              f"filtered {len(logs_data) - len(filtered_logs)} noise entries")
+        
+        # Log filtering statistics
+        filter_stats = state.soc_filter.get_stats()
+        print(f"[STATS] Total accuracy: {filter_stats['keep_ratio_percent']}% signal-to-noise")
+        
+        # Detect attack patterns in filtered logs
+        if security_contexts:
+            brute_force_attacks = detect_brute_force_attack(
+                [{'event_type': ctx.event_type, 'source_ip': ctx.source_ip} for ctx in security_contexts],
+                threshold=5
+            )
+            privesc_attacks = detect_privilege_escalation_chain(
+                [{'event_type': ctx.event_type, 'username': ctx.username, 
+                  'source_ip': ctx.source_ip, 'timestamp': ctx.raw_fields.get('timestamp') if hasattr(ctx, 'raw_fields') else None} 
+                 for ctx in security_contexts]
+            )
+            attack_alerts = brute_force_attacks + privesc_attacks
+            
+            if attack_alerts:
+                print(f"[ALERT] Detected {len(attack_alerts)} attack patterns")
+                for attack in attack_alerts:
+                    print(f"  🚨 {attack['attack_type']}: {attack['warning']}")
+        
+        # Process only filtered security logs (not noise)
+        for log_dict in filtered_logs:
+            try:
+                analysis_result = {}
+                
+                # If we have a pipeline, run full analysis
+                if pipeline:
+                    analysis_result = pipeline.analyze_log(log_dict)
+                    analysis_count += 1
+                else:
+                    # Fallback: basic severity mapping
+                    severity = log_dict.get('severity', 'MEDIUM')
+                    
+                    # Map severity to risk level
+                    severity_map = {'HIGH': 'HIGH', 'CRITICAL': 'HIGH', 'MEDIUM': 'MEDIUM', 'LOW': 'LOW'}
+                    risk_level = severity_map.get(severity, 'MEDIUM')
+                    
+                    # Estimate risk score from severity
+                    score_map = {'CRITICAL': 85, 'HIGH': 60, 'MEDIUM': 30, 'LOW': 15}
+                    risk_score = score_map.get(severity, 30)
+                    
+                    analysis_result = {
+                        'risk_score': float(risk_score),
+                        'risk_level': risk_level,
+                        'intent_label': 'Unknown',
+                        'intent_confidence': 0.5,
+                        'anomaly_score': 0.3,
+                        'anomaly_label': 'normal',
+                        'explanations': ['Log severity-based scoring'],
+                        'timestamp': datetime.now().isoformat(),
+                    }
+                
+                # Enrich log with analysis
+                enriched_log = {
+                    **log_dict,
+                    'device_id': device_id,
+                    'hostname': hostname,
+                    'os': os,
+                    'ingested_at': datetime.now().isoformat(),
+                    'analysis': analysis_result
+                }
+                logs_to_store.append(enriched_log)
+                
+            except Exception as e:
+                print(f"[WARN] Error analyzing log from {device_id}: {str(e)}")
+                # Store with error annotation
+                enriched_log = {
+                    **log_dict,
+                    'device_id': device_id,
+                    'hostname': hostname,
+                    'os': os,
+                    'ingested_at': datetime.now().isoformat(),
+                    'analysis': {
+                        'error': str(e)[:100],
+                        'risk_score': 30.0,
+                        'risk_level': 'MEDIUM',
+                        'intent_label': 'Unknown',
+                    }
+                }
+                logs_to_store.append(enriched_log)
+        
+        # Add attack alerts to stored logs if detected
+        if attack_alerts:
+            for attack in attack_alerts:
+                attack_log = {
+                    'source': 'attack_detection',
+                    'message': attack['warning'],
+                    'device_id': device_id,
+                    'hostname': hostname,
+                    'os': os,
+                    'ingested_at': datetime.now().isoformat(),
+                    'attack_type': attack['attack_type'],
+                    'severity': attack['severity'],
+                    'analysis': {
+                        'risk_score': 90.0,
+                        'risk_level': 'CRITICAL',
+                        'intent_label': f"{attack['attack_type']}",
+                        'intent_confidence': 0.95,
+                        'anomaly_score': 0.95,
+                        'anomaly_label': 'attack',
+                        'explanations': [attack['warning']],
+                        'timestamp': datetime.now().isoformat(),
+                    }
+                }
+                logs_to_store.append(attack_log)
+        
+        # Queue logs for batched writing
+        if logs_to_store:
+            state.write_queue[device_id].extend(logs_to_store)
+            
+            # Flush if batch size reached or force on last batch
+            await flush_write_queue(device_id, force=False)
+            
+            # Calculate statistics (post-filtering)
+            high_risk = sum(1 for log in logs_to_store if log.get('analysis', {}).get('risk_score', 0) >= 50)
+            
+            filtered_status = f"({len(filtered_logs)} after SOC filtering)"
+            status_parts = [f"Ingested {len(logs_to_store)} logs from {device_id} {filtered_status}"]
+            if analysis_count > 0:
+                status_parts.append(f"({analysis_count} analyzed with ML pipeline)")
+            if high_risk > 0:
+                status_parts.append(f"- {high_risk} high-risk events")
+            if attack_alerts:
+                status_parts.append(f"- ⚠️ {len(attack_alerts)} attack patterns detected")
+            
+            print(f"[SUCCESS] {', '.join(status_parts)}")
+    
+    except Exception as e:
+        import traceback
+        print(f"[ERROR] Background log processing failed for {device_id}: {str(e)}")
+        print(traceback.format_exc())
+
+
+
+@app.post("/api/logs/ingest", response_model=RemoteLogIngestResponse, tags=["Logs"])
+async def ingest_remote_logs(request: RemoteLogIngestRequest, background_tasks: BackgroundTasks):
+    """
+    Ingest logs from remote devices with rate limiting and async processing.
+    
+    FAST RESPONSE (async): Returns immediately with confirmation.
+    BACKGROUND PROCESSING: Logs are parsed, analyzed, and saved asynchronously.
+    RATE LIMITING: Max 60 requests/minute per device
     
     Args:
         request: Log ingestion request from remote agent
+        background_tasks: FastAPI background tasks
         
     Returns:
-        Confirmation of log ingestion with analysis results
+        Immediate confirmation of log ingestion
     """
-    import json
-    import os
-    
     state = get_model_state()
-    pipeline = get_realtime_pipeline()
+    device_id = request.device_id
     
-    # Configure pipeline with loaded models
-    pipeline.set_models(state.anomaly_detector, state.intent_classifier)
+    # Check rate limit
+    if not check_rate_limit(device_id, state.max_requests_per_minute):
+        print(f"[WARN] Rate limit exceeded for {device_id}")
+        raise HTTPException(
+            status_code=429,
+            detail=f"Rate limit exceeded: max {state.max_requests_per_minute} requests per minute"
+        )
     
     try:
-        device_id = request.device_id
-        
-        # Store device metadata
+        # Store device metadata immediately
         state.device_metadata[device_id] = {
             'hostname': request.hostname,
             'os': request.os,
             'last_update': datetime.now().isoformat()
         }
         
-        # Store logs in memory
+        # Initialize device logs if needed
         if device_id not in state.device_logs:
             state.device_logs[device_id] = []
         
-        logs_to_store = []
-        analysis_results = []
+        # Convert log entries to dicts
+        logs_data = [log_entry.model_dump() for log_entry in request.logs]
         
-        # Process each log through the ML pipeline
-        for log_entry in request.logs:
-            log_dict = log_entry.model_dump()
-            
-            # Run through realtime pipeline
-            analysis = pipeline.analyze_log(log_dict)
-            
-            # Enhance log with analysis results
-            enriched_log = {
-                **log_dict,
-                'analysis': {
-                    'risk_score': analysis['risk_score'],
-                    'risk_level': analysis['risk_level'],
-                    'intent': analysis['intent_label'],
-                    'anomaly': analysis['anomaly_label'],
-                    'confidence': analysis['intent_confidence'],
-                    'explanations': analysis['explanations']
-                }
-            }
-            
-            logs_to_store.append(enriched_log)
-            analysis_results.append({
-                'log_id': log_dict.get('timestamp', ''),
-                'risk_score': analysis['risk_score'],
-                'risk_level': analysis['risk_level']
-            })
+        # Queue background processing (returns immediately)
+        background_tasks.add_task(
+            _process_logs_background,
+            logs_data=logs_data,
+            device_id=device_id,
+            hostname=request.hostname,
+            os=request.os
+        )
         
-        # Store enriched logs
-        state.device_logs[device_id].extend(logs_to_store)
-        
-        # Keep only recent logs (last 10k)
-        if len(state.device_logs[device_id]) > 10000:
-            state.device_logs[device_id] = state.device_logs[device_id][-10000:]
-        
-        # Save to JSON file as backup
-        log_file = os.path.join(state.logs_directory, f"{device_id}_logs.json")
-        
-        with open(log_file, 'w') as f:
-            json.dump(state.device_logs[device_id], f, indent=2, default=str)
+        # Return immediately with confirmation
+        logs_count = len(request.logs)
+        print(f"[INFO] Queued {logs_count} logs from {device_id} for background processing")
         
         return RemoteLogIngestResponse(
-            status="success",
-            message=f"Received and analyzed {len(request.logs)} logs from {device_id}",
-            logs_received=len(request.logs),
+            status="accepted",
+            message=f"Received {logs_count} logs from {device_id} (processing in background)",
+            logs_received=logs_count,
             device_id=device_id,
             timestamp=datetime.now().isoformat()
         )
     
+    except HTTPException:
+        raise
     except Exception as e:
         import traceback
-        print(f"Error in ingest_remote_logs: {str(e)}")
+        print(f"[ERROR] Error in ingest_remote_logs: {str(e)}")
         print(traceback.format_exc())
         raise HTTPException(
             status_code=500,
@@ -1234,6 +1513,207 @@ async def get_devices():
     devices.sort(key=lambda x: x['device_id'])
     
     return {"data": devices}
+
+
+@app.get("/api/xai/high-risk-events", tags=["XAI"])
+async def get_high_risk_events(
+    device_id: str = Query(None),
+    threshold: float = Query(default=50.0, ge=0, le=100),
+    limit: int = Query(default=50, ge=1, le=500)
+):
+    """
+    Get high-risk events with XAI explanations for real-time dashboard.
+    
+    OPTIMIZED: Returns fastest queries with minimal processing.
+    Filters already-analyzed logs by risk score threshold.
+    
+    Args:
+        device_id: Filter by device (None = all devices)
+        threshold: Risk score threshold (0-100)
+        limit: Maximum events to return (default 50)
+        
+    Returns:
+        High-risk events with full XAI analysis
+    """
+    state = get_model_state()
+    
+    events = []
+    
+    if device_id:
+        logs = state.device_logs.get(device_id, [])
+    else:
+        logs = []
+        for dev_logs in state.device_logs.values():
+            logs.extend(dev_logs)
+    
+    # Filter high-risk and sort by risk score (descending)
+    for log in logs:
+        analysis = log.get('analysis', {})
+        risk_score = analysis.get('risk_score', 0)
+        
+        if risk_score >= threshold:
+            events.append({
+                'timestamp': log.get('timestamp'),
+                'device_id': log.get('device_id'),
+                'hostname': log.get('hostname'),
+                'message': log.get('message', '')[:200],  # Truncate for frontend
+                'severity': log.get('severity'),
+                'risk_score': risk_score,
+                'risk_level': analysis.get('risk_level'),
+                'intent': analysis.get('intent_label'),
+                'intent_confidence': analysis.get('intent_confidence'),
+                'explanations': analysis.get('explanations', [])[:3],  # Top 3 only
+                'anomaly_score': analysis.get('anomaly_score'),
+            })
+    
+    # Sort by risk score (highest first)
+    events.sort(key=lambda x: x['risk_score'], reverse=True)
+    
+    return {
+        'total_high_risk': len(events),
+        'threshold': threshold,
+        'events': events[:limit],
+        'timestamp': datetime.now().isoformat()
+    }
+
+
+@app.get("/api/xai/explanations", tags=["XAI"])
+async def get_event_explanations(
+    log_id: Optional[str] = Query(None),
+    device_id: Optional[str] = Query(None),
+    limit: int = Query(default=5, ge=1, le=20)
+):
+    """
+    Get events with detailed XAI explanations for explainability dashboard.
+    
+    Returns recent events with complete SHAP explanations and analysis details.
+    
+    Args:
+        log_id: Get specific log ID (optional)
+        device_id: Filter by device
+        limit: Max explanations to return
+        
+    Returns:
+        Events with full XAI analysis data
+    """
+    state = get_model_state()
+    events = []
+    
+    if device_id:
+        logs = state.device_logs.get(device_id, [])
+    else:
+        logs = []
+        for dev_logs in state.device_logs.values():
+            logs.extend(dev_logs)
+    
+    # Sort by timestamp (newest first)
+    logs_sorted = sorted(logs, key=lambda x: x.get('timestamp', ''), reverse=True)
+    
+    for log in logs_sorted[:limit]:
+        analysis = log.get('analysis', {})
+        
+        # Skip if no analysis
+        if not analysis or 'error' in analysis:
+            continue
+        
+        events.append({
+            'timestamp': log.get('timestamp'),
+            'device_id': log.get('device_id'),
+            'hostname': log.get('hostname'),
+            'message': log.get('message', '')[:300],
+            'analysis': {
+                'risk_score': analysis.get('risk_score'),
+                'risk_level': analysis.get('risk_level'),
+                'intent_label': analysis.get('intent_label'),
+                'intent_code': analysis.get('intent_code'),
+                'intent_confidence': analysis.get('intent_confidence'),
+                'anomaly_score': analysis.get('anomaly_score'),
+                'anomaly_label': analysis.get('anomaly_label'),
+                'explanations': analysis.get('explanations', []),
+                'factors': analysis.get('factors', [])[:5],  # Top 5 factors
+            }
+        })
+    
+    return {
+        'total_events': len(events),
+        'events': events,
+        'timestamp': datetime.now().isoformat()
+    }
+
+
+@app.get("/api/xai/stats", tags=["XAI"])
+async def get_xai_statistics(device_id: Optional[str] = Query(None)):
+    """
+    Get real-time XAI statistics for dashboard analytics.
+    
+    Provides aggregated threat metrics and ML model confidence.
+    
+    Args:
+        device_id: Filter by device (None = all)
+        
+    Returns:
+        XAI statistics and threat metrics
+    """
+    state = get_model_state()
+    
+    if device_id:
+        logs = state.device_logs.get(device_id, [])
+    else:
+        logs = []
+        for dev_logs in state.device_logs.values():
+            logs.extend(dev_logs)
+    
+    if not logs:
+        return {
+            'total_logs': 0,
+            'analysis_coverage': 0,
+            'threat_distribution': {},
+            'avg_confidence': 0,
+            'timestamp': datetime.now().isoformat()
+        }
+    
+    # Calculate statistics
+    analyzed_logs = [log for log in logs if log.get('analysis') and 'error' not in log.get('analysis', {})]
+    analysis_coverage = (len(analyzed_logs) / len(logs)) * 100 if logs else 0
+    
+    risk_scores = [log.get('analysis', {}).get('risk_score', 0) for log in analyzed_logs]
+    intent_confidences = [log.get('analysis', {}).get('intent_confidence', 0) for log in analyzed_logs]
+    anomaly_scores = [log.get('analysis', {}).get('anomaly_score', 0) for log in analyzed_logs]
+    
+    # Count by risk level
+    risk_distribution = {}
+    for log in analyzed_logs:
+        risk_level = log.get('analysis', {}).get('risk_level', 'Unknown')
+        risk_distribution[risk_level] = risk_distribution.get(risk_level, 0) + 1
+    
+    # Count by intent
+    intent_distribution = {}
+    for log in analyzed_logs:
+        intent = log.get('analysis', {}).get('intent_label', 'Unknown')
+        intent_distribution[intent] = intent_distribution.get(intent, 0) + 1
+    
+    return {
+        'total_logs': len(logs),
+        'analyzed_logs': len(analyzed_logs),
+        'analysis_coverage': round(analysis_coverage, 2),
+        'risk_statistics': {
+            'avg_risk_score': round(sum(risk_scores) / len(risk_scores), 2) if risk_scores else 0,
+            'max_risk_score': round(max(risk_scores), 2) if risk_scores else 0,
+            'min_risk_score': round(min(risk_scores), 2) if risk_scores else 0,
+            'distribution': risk_distribution
+        },
+        'ml_confidence': {
+            'avg_intent_confidence': round(sum(intent_confidences) / len(intent_confidences), 3) if intent_confidences else 0,
+            'avg_anomaly_score': round(sum(anomaly_scores) / len(anomaly_scores), 3) if anomaly_scores else 0,
+            'intent_distribution': intent_distribution
+        },
+        'model_status': {
+            'models_loaded': state.is_loaded,
+            'pipeline_ready': state.realtime_pipeline is not None,
+            'last_update': datetime.now().isoformat()
+        },
+        'timestamp': datetime.now().isoformat()
+    }
 
 
 def create_app() -> FastAPI:
