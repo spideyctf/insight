@@ -579,6 +579,7 @@ class SOCLogFilter:
         message = (log_entry.get('message') or '').lower()
         process = (log_entry.get('process_name') or '').lower()
         logfile = (log_entry.get('logfile') or '').lower()
+        log_type = (log_entry.get('log_type') or '').lower()
         
         # ===== STEP 1: HARD REJECT - Known noise =====
         is_noise, noise_reason = self.is_noise(log_entry)
@@ -592,8 +593,9 @@ class SOCLogFilter:
         context = self.classify_event(log_entry)
         
         # ===== STEP 2B: CHECK FOR HIGH-RISK TERMINAL COMMANDS =====
-        risk_severity, risk_reason = self.detect_high_risk_command(log_entry)
-        if risk_severity:
+        risk_result = self.detect_high_risk_command(log_entry)
+        if risk_result:
+            risk_severity, risk_reason = risk_result
             # Terminal command with high-risk indicators
             context = self.extract_fields(log_entry)
             context.event_type = EventType.SUSPICIOUS_COMMAND
@@ -623,7 +625,7 @@ class SOCLogFilter:
         # Accept if from known security log files (even without pattern match)
         security_files = ['auth', 'audit', 'security', 'sudo', 'syslog']
         for sec_file in security_files:
-            if sec_file in logfile:
+            if sec_file in logfile or sec_file in log_type:
                 # Further filtering: still reject if contains noise keywords
                 noise_words = ['heartbeat', 'keepalive', 'health', 'probe', 'debug', 'trace']
                 if not any(noise in message for noise in noise_words):
@@ -631,7 +633,7 @@ class SOCLogFilter:
                     context.event_type = EventType.OTHER_SECURITY
                     self.stats['kept_logs'] += 1
                     self.stats['events_by_type']['from_security_file'] = self.stats['events_by_type'].get('from_security_file', 0) + 1
-                    return True, context, f"From security file: {logfile}"
+                    return True, context, f"From security file: {logfile or log_type}"
         
         # ===== STEP 4: DEFAULT DROP =====
         if self.verbosity >= 3:

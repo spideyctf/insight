@@ -277,6 +277,7 @@ class LinuxLogCollector(SystemLogCollector):
                                         commands.append({
                                             'source': 'bash_history',
                                             'log_type': 'terminal_command',
+                                            'logfile': 'audit',  # Mark as audit for filter compatibility
                                             'device_id': self.device_id,
                                             'hostname': self.hostname,
                                             'timestamp': datetime.now().isoformat(),
@@ -359,6 +360,7 @@ class LinuxLogCollector(SystemLogCollector):
             return {
                 'source': 'linux_syslog',
                 'log_type': log_type,
+                'logfile': log_type,  # Map log_type to logfile for filter compatibility
                 'device_id': self.device_id,
                 'hostname': self.hostname,
                 'timestamp': datetime.now().isoformat(),
@@ -425,6 +427,7 @@ class ApplicationLogCollector(SystemLogCollector):
                 if line.strip():
                     logs.append({
                         'source': 'application_log',
+                        'logfile': 'app_logs',  # Set logfile for filter compatibility
                         'app': label,
                         'device_id': self.device_id,
                         'hostname': self.hostname,
