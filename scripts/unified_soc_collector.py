@@ -691,6 +691,8 @@ class RemoteAPIClient:
         self.device_id = device_id
         self.use_ssl = use_ssl
         self.auth_token = auth_token
+        self.hostname = platform.node()
+        self.os_name = platform.system()
         
         # Build API URL
         protocol = 'https' if use_ssl else 'http'
@@ -729,7 +731,14 @@ class RemoteAPIClient:
             if self.auth_token:
                 headers['Authorization'] = f"Bearer {self.auth_token}"
             
-            payload = {'logs': events}
+            # Match RemoteLogIngestRequest schema: device_id, hostname, os, logs, timestamp at top level
+            payload = {
+                'device_id': self.device_id,
+                'hostname': self.hostname,
+                'os': self.os_name,
+                'logs': events,
+                'timestamp': datetime.now().isoformat()
+            }
             
             response = self.session.post(
                 self.ingest_url,
