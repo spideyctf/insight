@@ -498,6 +498,70 @@ class SOCLogFilter:
         
         return None
     
+    def detect_high_risk_command(self, log_entry: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+        """
+        Detect high-risk terminal commands from bash history or command logs.
+        
+        Returns:
+            (severity, reason) or None
+        """
+        message = (log_entry.get('message') or '').lower()
+        command = (log_entry.get('command') or '').lower()
+        source = (log_entry.get('source') or '').lower()
+        
+        # Only analyze terminal commands
+        if source != 'bash_history' and 'command:' not in message:
+            return None
+        
+        # Extract the actual command
+        cmd_text = command if command else message.replace('command: ', '').strip()
+        
+        # CRITICAL: Network reconnaissance and attacks
+        critical_indicators = [
+            r'\bnmap\b',          # Nmap port scanning
+            r'\bnetcat\b|\bnc\b', # Netcat reverse shells
+            r'\bmetasploit\b',    # Metasploit framework
+            r'\bmeterpreter\b',   # Meterpreter shells
+            r'dd\s+if=.*dev',     # Direct device reading (disk dumps)
+            r'/dev/zero.*sda',    # Disk wiping
+            r'cat\s+/etc/(shadow|passwd)', # Reading sensitive files
+        ]
+        
+        for pattern in critical_indicators:
+            if re.search(pattern, cmd_text, re.IGNORECASE):
+                return 'CRITICAL', f"HIGH-RISK COMMAND DETECTED: {pattern}"
+        
+        # HIGH: Privilege escalation and system manipulation
+        high_indicators = [
+            (r'\bsudo\b.*(?:chmod|chown|mv|cp)\s+/etc', 'Sudo system file manipulation'),
+            (r'\bsu\s+(?:root|-)', 'Privilege escalation via su'),
+            (r'chmod\s+777', 'World-writable permissions set'),
+            (r'\bwget\s+.*\.(?:sh|ps1|exe)', 'Downloading suspicious scripts'),
+            (r'\bcurl\s+.*\|.*bash', 'Pipe curl output to bash (RCE pattern)'),
+            (r'iptables.*DROP.*all', 'Firewall rule manipulation'),
+            (r'\bhistory\s*\-c\b', 'Clearing bash history'),
+            (r'rm\s+.*\.bash_history', 'Deleting bash history'),
+        ]
+        
+        for pattern, reason in high_indicators:
+            if re.search(pattern, cmd_text, re.IGNORECASE):
+                return 'HIGH', reason
+        
+        # MEDIUM: Suspicious patterns
+        medium_indicators = [
+            (r'\bscan\b', 'Network scanning keywords'),
+            (r'\bexploit\b', 'Exploit framework keywords'),
+            (r'\bpayload\b', 'Payload delivery keywords'),
+            (r'eval\s*\(', 'Dynamic code evaluation'),
+            (r'\b(python|perl|ruby)\s+-.*-e\b', 'Inline script execution'),
+        ]
+        
+        for pattern, reason in medium_indicators:
+            if re.search(pattern, cmd_text, re.IGNORECASE):
+                return 'MEDIUM', reason
+        
+        return None
+    
     def is_security_relevant(self, log_entry: Dict[str, Any]) -> Tuple[bool, Optional[SecurityContext], str]:
         """
         Determine if a log entry is security-relevant using strict whitelist logic.
@@ -526,6 +590,25 @@ class SOCLogFilter:
         
         # ===== STEP 2: TRY TO CLASSIFY AS SECURITY EVENT =====
         context = self.classify_event(log_entry)
+        
+        # ===== STEP 2B: CHECK FOR HIGH-RISK TERMINAL COMMANDS =====
+        risk_severity, risk_reason = self.detect_high_risk_command(log_entry)
+        if risk_severity:
+            # Terminal command with high-risk indicators
+            context = self.extract_fields(log_entry)
+            context.event_type = EventType.SUSPICIOUS_COMMAND
+            context.severity = risk_severity
+            context.command = log_entry.get('command') or log_entry.get('message', '').replace('command: ', '').strip()
+            self.stats['kept_logs'] += 1
+            event_name = f"terminal_command_{risk_severity}"
+            self.stats['events_by_type'][event_name] = self.stats['events_by_type'].get(event_name, 0) + 1
+            
+            if self.verbosity >= 1:
+                print(f"[ALERT] {event_name.replace('_', ' ').upper()}: {risk_reason}")
+                print(f"        Command: {context.command}")
+            
+            return True, context, f"High-risk command: {risk_reason}"
+        
         if context and context.event_type != EventType.OTHER_SECURITY:
             self.stats['kept_logs'] += 1
             event_name = context.event_type.value

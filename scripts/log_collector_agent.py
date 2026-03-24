@@ -240,7 +240,57 @@ class LinuxLogCollector(SystemLogCollector):
                 app_logs = self._read_log_file(path, log_type)
                 logs.extend(app_logs)
         
+        # Collect terminal commands (bash history, audit logs)
+        terminal_logs = self._get_terminal_commands()
+        logger.info(f"DEBUG: Got {len(terminal_logs)} terminal commands")
+        logs.extend(terminal_logs)
+        
         return logs
+    
+    def _get_terminal_commands(self) -> List[Dict[str, Any]]:
+        """Capture terminal commands from bash history and audit logs."""
+        commands = []
+        
+        try:
+            # Try to read bash history from user home directories
+            home_dirs = ['/root', '/home/*']
+            
+            for pattern in home_dirs:
+                if '*' in pattern:
+                    # Expand home directories
+                    import glob
+                    homes = glob.glob(pattern)
+                else:
+                    homes = [pattern]
+                
+                for home in homes:
+                    bash_history = os.path.join(home, '.bash_history')
+                    
+                    if os.path.exists(bash_history):
+                        try:
+                            with open(bash_history, 'r', errors='ignore') as f:
+                                # Get last 100 commands
+                                lines = f.readlines()[-100:]
+                                for line in lines:
+                                    cmd = line.strip()
+                                    if cmd:
+                                        commands.append({
+                                            'source': 'bash_history',
+                                            'log_type': 'terminal_command',
+                                            'device_id': self.device_id,
+                                            'hostname': self.hostname,
+                                            'timestamp': datetime.now().isoformat(),
+                                            'message': f"COMMAND: {cmd}",
+                                            'severity': 'INFO',
+                                            'command': cmd,  # Structured field for filtering
+                                            'os': 'Linux'
+                                        })
+                        except PermissionError:
+                            logger.warning(f"Cannot read bash history: {bash_history} (permission denied)")
+        except Exception as e:
+            logger.warning(f"Error collecting terminal commands: {e}")
+        
+        return commands
     
     def _get_journalctl_logs(self) -> List[Dict[str, Any]]:
         """Get logs from journalctl (systemd)."""

@@ -1,0 +1,201 @@
+[
+  {
+    "source": "linux_syslog",
+    "message": "Mar 24 10:28:34 bb sudo[7492]: pam_unix(sudo:session): session opened for user root(uid=0) by bb(uid=1000)",
+    "timestamp": "2026-03-24T11:27:27.010967",
+    "severity": "MEDIUM",
+    "logfile": null,
+    "device_id": "kali-vm-01",
+    "hostname": "bb",
+    "event_id": null,
+    "user": null,
+    "extra": null,
+    "os": "Linux",
+    "ingested_at": "2026-03-24T20:57:27.148502",
+    "analysis": {
+      "risk_score": 11.757346745315191,
+      "risk_level": "Low",
+      "intent_code": 0,
+      "intent_label": "Normal",
+      "intent_confidence": 0.7394843882739515,
+      "anomaly_score": 0.2,
+      "anomaly_label": "normal",
+      "explanations": [
+        "Risk classification: Low (11.8/100)",
+        "Privilege escalation or elevated access attempt",
+        "Primary concern: Anomaly detection score"
+      ],
+      "factors": [
+        {
+          "factor": "Anomaly detection score",
+          "score": 8.278377968767288
+        },
+        {
+          "factor": "Intent: Normal",
+          "score": 2.957937553095806
+        }
+      ],
+      "timestamp": "2026-03-24T20:57:27.148502"
+    }
+  },
+  {
+    "source": "linux_syslog",
+    "message": "Mar 24 11:12:20 bb sudo[28810]:       bb : TTY=pts/0 ; PWD=/home/bb/Desktop/insight-xai-insider-threat-detection-main ; USER=root ; COMMAND=/usr/bin/apt-get install python3-pip",
+    "timestamp": "2026-03-24T11:27:27.011426",
+    "severity": "MEDIUM",
+    "logfile": null,
+    "device_id": "kali-vm-01",
+    "hostname": "bb",
+    "event_id": null,
+    "user": null,
+    "extra": null,
+    "os": "Linux",
+    "ingested_at": "2026-03-24T20:57:27.212054",
+    "analysis": {
+      "risk_score": 11.757346745315191,
+      "risk_level": "Low",
+      "intent_code": 0,
+      "intent_label": "Normal",
+      "intent_confidence": 0.7394843882739515,
+      "anomaly_score": 0.2,
+      "anomaly_label": "normal",
+      "explanations": [
+        "Risk classification: Low (11.8/100)",
+        "Privilege escalation or elevated access attempt",
+        "Suspicious system command or script detected",
+        "Multiple security concerns in single event",
+        "Primary concern: Anomaly detection score"
+      ],
+      "factors": [
+        {
+          "factor": "Anomaly detection score",
+          "score": 8.278377968767288
+        },
+        {
+          "factor": "Intent: Normal",
+          "score": 2.957937553095806
+        }
+      ],
+      "timestamp": "2026-03-24T20:57:27.212054"
+    }
+  },
+  {
+    "source": "linux_syslog",
+    "message": "Mar 24 11:12:20 bb sudo[28810]: pam_unix(sudo:session): session opened for user root(uid=0) by bb(uid=1000)",
+    "timestamp": "2026-03-24T11:27:27.011431",
+    "severity": "MEDIUM",
+    "logfile": null,
+    "device_id": "kali-vm-01",
+    "hostname": "bb",
+    "event_id": null,
+    "user": null,
+    "extra": null,
+    "os": "Linux",
+    "ingested_at": "2026-03-24T20:57:27.262964",
+    "analysis": {
+      "risk_score": 11.757346745315191,
+      "risk_level": "Low",
+      "intent_code": 0,
+      "intent_label": "Normal",
+      "intent_confidence": 0.7394843882739515,
+      "anomaly_score": 0.2,
+      "anomaly_label": "normal",
+      "explanations": [
+        "Risk classification: Low (11.8/100)",
+        "Privilege escalation or elevated access attempt",
+        "Primary concern: Anomaly detection score"
+      ],
+      "factors": [
+        {
+          "factor": "Anomaly detection score",
+          "score": 8.278377968767288
+        },
+        {
+          "factor": "Intent: Normal",
+          "score": 2.957937553095806
+        }
+      ],
+      "timestamp": "2026-03-24T20:57:27.262964"
+    }
+  },
+  {
+    "source": "linux_syslog",
+    "message": "Mar 24 11:12:20 bb sudo[28810]:       bb : TTY=pts/0 ; PWD=/home/bb/Desktop/insight-xai-insider-threat-detection-main ; USER=root ; COMMAND=/usr/bin/apt-get install python3-pip",
+    "timestamp": "2026-03-24T12:10:21.116586",
+    "severity": "MEDIUM",
+    "logfile": null,
+    "device_id": "kali-vm-01",
+    "hostname": "bb",
+    "event_id": null,
+    "user": null,
+    "extra": null,
+    "os": "Linux",
+    "ingested_at": "2026-03-24T21:40:21.238738",
+    "analysis": {
+      "risk_score": 11.757346745315191,
+      "risk_level": "Low",
+      "intent_code": 0,
+      "intent_label": "Normal",
+      "intent_confidence": 0.7394843882739515,
+      "anomaly_score": 0.2,
+      "anomaly_label": "normal",
+      "explanations": [
+        "Risk classification: Low (11.8/100)",
+        "Privilege escalation or elevated access attempt",
+        "Suspicious system command or script detected",
+        "Multiple security concerns in single event",
+        "Primary concern: Anomaly detection score"
+      ],
+      "factors": [
+        {
+          "factor": "Anomaly detection score",
+          "score": 8.278377968767288
+        },
+        {
+          "factor": "Intent: Normal",
+          "score": 2.957937553095806
+        }
+      ],
+      "timestamp": "2026-03-24T21:40:21.238738"
+    }
+  },
+  {
+    "source": "linux_syslog",
+    "message": "Mar 24 11:12:20 bb sudo[28810]: pam_unix(sudo:session): session opened for user root(uid=0) by bb(uid=1000)",
+    "timestamp": "2026-03-24T12:10:21.116590",
+    "severity": "MEDIUM",
+    "logfile": null,
+    "device_id": "kali-vm-01",
+    "hostname": "bb",
+    "event_id": null,
+    "user": null,
+    "extra": null,
+    "os": "Linux",
+    "ingested_at": "2026-03-24T21:40:21.291547",
+    "analysis": {
+      "risk_score": 11.757346745315191,
+      "risk_level": "Low",
+      "intent_code": 0,
+      "intent_label": "Normal",
+      "intent_confidence": 0.7394843882739517,
+      "anomaly_score": 0.2,
+      "anomaly_label": "normal",
+      "explanations": [
+        "Risk classification: Low (11.8/100)",
+        "Privilege escalation or elevated access attempt",
+        "Primary concern: Anomaly detection score"
+      ],
+      "factors": [
+        {
+          "factor": "Anomaly detection score",
+          "score": 8.278377968767288
+        },
+        {
+          "factor": "Intent: Normal",
+          "score": 2.9579375530958067
+        }
+      ],
+      "timestamp": "2026-03-24T21:40:21.291547"
+    }
+  }
+]

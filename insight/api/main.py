@@ -17,6 +17,7 @@ import json
 import os
 from collections import defaultdict
 from time import time
+import hashlib
 
 # Import realtime ML pipeline
 from insight.pipeline.realtime import get_realtime_pipeline
@@ -156,6 +157,33 @@ class RemoteLogQueryResponse(BaseModel):
     timestamp: str
 
 
+class DeduplicationStatsResponse(BaseModel):
+    """Response model for deduplication statistics."""
+    status: str
+    total_devices_tracked: int
+    deduplication_window_seconds: int
+    devices: Dict[str, Dict[str, Any]]  # device_id -> stats
+    timestamp: str
+
+
+class QueueStatusResponse(BaseModel):
+    """Response model for write queue status."""
+    status: str
+    total_devices: int
+    total_logs_in_queue: int
+    deduplication_window_seconds: int
+    devices: Dict[str, Dict[str, Any]]  # device_id -> queue info
+    timestamp: str
+
+
+class LogFileInfoResponse(BaseModel):
+    """Response model for log file metadata."""
+    status: str
+    total_devices: int
+    devices: Dict[str, Dict[str, Any]]  # device_id -> file info
+    timestamp: str
+
+
 # Create FastAPI app
 app = FastAPI(
     title="InSight - Insider Threat Detection API",
@@ -199,6 +227,12 @@ class ModelState:
         self.write_batch_size = 100  # Write every 100 logs or 30 seconds
         self.write_timeout = 30  # seconds
         self.write_lock = asyncio.Lock() if asyncio.get_event_loop() else None
+        
+        # Log deduplication: track seen log hashes & timestamps
+        # Format: device_id -> {log_hash: timestamp}
+        self.log_dedup_cache = defaultdict(dict)  # Track seen logs by hash
+        self.dedup_window_seconds = 3600  # Keep hashes for 1 hour
+        self.dedup_stats = defaultdict(lambda: {'total_seen': 0, 'duplicates_filtered': 0})
         
         # Reusable pipeline
         self.realtime_pipeline = None
@@ -250,6 +284,139 @@ def check_rate_limit(device_id: str, max_per_minute: int = 60) -> bool:
     return True
 
 
+def generate_log_fingerprint(log: Dict[str, Any]) -> str:
+    """
+    Generate a fingerprint/hash for a log entry to detect duplicates.
+    
+    Uses key fields that uniquely identify the log event, ignoring:
+    - Timestamps of ingestion/processing (ingested_at, analysis.timestamp)
+    - Dynamically generated fields (device_id, hostname, os if added by system)
+    
+    Key fields used for deduplication:
+    - source: Log source/system
+    - message: Log message content
+    - severity: Log severity level
+    - username/user_id: User associated with event
+    - source_ip: Originating IP address
+    - event_type: Type of event
+    - process_name: Process name (for endpoint logs)
+    
+    Args:
+        log: Log dictionary
+        
+    Returns:
+        SHA256 hash of the fingerprint
+    """
+    # Extract key fields that define a unique log event
+    fingerprint_fields = {}
+    
+    key_field_names = [
+        'source', 'message', 'severity', 'username', 'user_id',
+        'source_ip', 'event_type', 'process_name', 'action',
+        'target_user', 'target_host', 'protocol', 'port'
+    ]
+    
+    for field in key_field_names:
+        if field in log:
+            fingerprint_fields[field] = str(log[field])
+    
+    # Create deterministic fingerprint string
+    # Sort keys for consistent hashing
+    fingerprint_str = json.dumps(fingerprint_fields, sort_keys=True, default=str)
+    
+    # Generate SHA256 hash
+    return hashlib.sha256(fingerprint_str.encode()).hexdigest()
+
+
+def cleanup_dedup_cache(device_id: str, current_time: float):
+    """
+    Clean up old entries from the deduplication cache.
+    
+    Removes hashes for logs that are older than dedup_window_seconds.
+    This prevents unbounded memory growth while maintaining recent dedup info.
+    
+    Args:
+        device_id: Device identifier
+        current_time: Current timestamp
+    """
+    state = get_model_state()
+    
+    if device_id not in state.log_dedup_cache:
+        return
+    
+    # Remove entries older than dedup window
+    state.log_dedup_cache[device_id] = {
+        log_hash: timestamp
+        for log_hash, timestamp in state.log_dedup_cache[device_id].items()
+        if current_time - timestamp < state.dedup_window_seconds
+    }
+
+
+def deduplicate_logs(device_id: str, logs: List[Dict[str, Any]]) -> tuple[List[Dict[str, Any]], int]:
+    """
+    Remove duplicate logs from the input list.
+    
+    Comparison is done using log fingerprints (hashes of key fields).
+    Logs that have been seen in the recent past (within dedup_window_seconds)
+    are considered duplicates and filtered out.
+    
+    Also removes near-duplicate logs within the input batch itself (logs with
+    identical fingerprints in the same batch are also deduplicated).
+    
+    Args:
+        device_id: Device identifier
+        logs: List of log dictionaries
+        
+    Returns:
+        Tuple of (deduplicated_logs, duplicate_count)
+    """
+    state = get_model_state()
+    current_time = time()
+    
+    # Clean up old cache entries
+    cleanup_dedup_cache(device_id, current_time)
+    
+    # Get current cache for this device
+    dedup_cache = state.log_dedup_cache[device_id]
+    
+    deduplicated = []
+    batch_hashes_seen = set()  # Track hashes within this batch
+    duplicates_filtered = 0
+    
+    for log in logs:
+        log_hash = generate_log_fingerprint(log)
+        
+        # Check if duplicate in current batch (exact dedup)
+        if log_hash in batch_hashes_seen:
+            duplicates_filtered += 1
+            print(f"[DEDUP] Filtered batch-duplicate log from {device_id}: hash={log_hash[:8]}...")
+            continue
+        
+        # Check if duplicate in recent cache (near-dup dedup)
+        if log_hash in dedup_cache:
+            duplicates_filtered += 1
+            age_seconds = current_time - dedup_cache[log_hash]
+            print(f"[DEDUP] Filtered duplicate log from {device_id} (seen {age_seconds:.1f}s ago): hash={log_hash[:8]}...")
+            continue
+        
+        # New log - add to batch and cache
+        deduplicated.append(log)
+        batch_hashes_seen.add(log_hash)
+        dedup_cache[log_hash] = current_time
+    
+    # Update statistics
+    state.dedup_stats[device_id]['total_seen'] += len(logs)
+    state.dedup_stats[device_id]['duplicates_filtered'] += duplicates_filtered
+    
+    # Log dedup summary if duplicates were found
+    if duplicates_filtered > 0:
+        dup_ratio = (duplicates_filtered / len(logs) * 100) if logs else 0
+        print(f"[DEDUP] Batch summary for {device_id}: {duplicates_filtered}/{len(logs)} "
+              f"duplicates ({dup_ratio:.1f}%)")
+    
+    return deduplicated, duplicates_filtered
+
+
 async def write_logs_to_disk(device_id: str, logs: List[Dict[str, Any]]):
     """
     Asynchronously write logs to disk with compact JSON format.
@@ -277,7 +444,14 @@ async def write_logs_to_disk(device_id: str, logs: List[Dict[str, Any]]):
 
 async def flush_write_queue(device_id: str, force: bool = False):
     """
-    Flush queued logs to disk if batch size reached or timeout exceeded.
+    Flush queued logs to disk with deduplication.
+    
+    Steps:
+    1. Check if should write (batch size or timeout)
+    2. Deduplicate logs before storage
+    3. Add deduplicated logs to in-memory cache
+    4. Trim to max size (keep most recent)
+    5. Write to disk asynchronously
     
     Args:
         device_id: Device identifier
@@ -300,12 +474,16 @@ async def flush_write_queue(device_id: str, force: bool = False):
     )
     
     if should_write and queue:
-        # Append to existing logs
+        # ============================================================
+        # DEDUPLICATION: Filter out duplicate logs before storage
+        # ============================================================
+        deduplicated_logs, duplicates_filtered = deduplicate_logs(device_id, queue)
+        
+        # Append to existing logs (only deduplicated)
         if device_id not in state.device_logs:
             state.device_logs[device_id] = []
         
-        # Add queued logs
-        state.device_logs[device_id].extend(queue)
+        state.device_logs[device_id].extend(deduplicated_logs)
         
         # Trim to max size (keep most recent)
         if len(state.device_logs[device_id]) > state.max_logs_per_device:
@@ -318,7 +496,14 @@ async def flush_write_queue(device_id: str, force: bool = False):
         state.write_queue[device_id] = []
         state.last_write_time[device_id] = time()
         
-        print(f"[INFO] Flushed {len(queue)} logs to disk for {device_id}")
+        # Log flush summary with deduplication info
+        summary_parts = [f"Flushed {len(deduplicated_logs)} logs to disk for {device_id}"]
+        if duplicates_filtered > 0:
+            summary_parts.append(f"({duplicates_filtered} duplicates filtered)")
+        dedup_stats = state.dedup_stats[device_id]
+        summary_parts.append(f"(lifetime: {dedup_stats['duplicates_filtered']} "
+                           f"filtered / {dedup_stats['total_seen']} total)")
+        print(f"[INFO] {' '.join(summary_parts)}")
 
 
 @app.on_event("startup")
@@ -469,6 +654,183 @@ async def get_system_status():
         )
     )
 
+
+@app.get("/api/logs/deduplication-stats", response_model=DeduplicationStatsResponse, tags=["Logs"])
+async def get_deduplication_stats():
+    """
+    Get deduplication statistics for all devices.
+    
+    Returns:
+        Device deduplication statistics including:
+        - total_seen: Total log entries processed per device
+        - duplicates_filtered: Number of duplicates filtered per device
+        - duplicate_ratio: Percentage of logs that were duplicates
+        - cache_size: Number of unique log hashes in dedup cache per device
+    """
+    state = get_model_state()
+    
+    devices_stats = {}
+    for device_id in state.dedup_stats.keys():
+        stats = state.dedup_stats[device_id]
+        total_seen = stats['total_seen']
+        duplicates = stats['duplicates_filtered']
+        
+        devices_stats[device_id] = {
+            'total_seen': total_seen,
+            'duplicates_filtered': duplicates,
+            'duplicate_ratio_percent': (duplicates / total_seen * 100) if total_seen > 0 else 0,
+            'unique_logs_percent': ((total_seen - duplicates) / total_seen * 100) if total_seen > 0 else 100,
+            'cache_size': len(state.log_dedup_cache.get(device_id, {})),
+        }
+    
+    return DeduplicationStatsResponse(
+        status="ok",
+        total_devices_tracked=len(devices_stats),
+        deduplication_window_seconds=state.dedup_window_seconds,
+        devices=devices_stats,
+        timestamp=datetime.now().isoformat()
+    )
+
+
+@app.get("/api/logs/queue-status", response_model=QueueStatusResponse, tags=["Logs"])
+async def get_queue_status():
+    """
+    Get write queue status for all devices.
+    
+    Returns:
+        Per-device queue information including:
+        - logs_in_queue: Number of logs currently pending write
+        - last_write_time: When logs were last written to disk
+        - time_since_last_write: Time elapsed since last write (seconds)
+        - will_flush_at: Estimated time until next automatic flush
+        - write_batch_size: Batch size threshold for flushing
+        - write_timeout: Timeout for automatic flushing (seconds)
+    
+    Use this to monitor if logs are being written promptly or backing up.
+    """
+    state = get_model_state()
+    current_time = time()
+    
+    devices_queue_status = {}
+    total_queue = 0
+    
+    for device_id in state.write_queue.keys():
+        queue = state.write_queue[device_id]
+        queue_size = len(queue)
+        last_write = state.last_write_time.get(device_id, current_time)
+        time_since_write = current_time - last_write
+        
+        # Calculate when flush will occur
+        time_to_timeout = max(0, state.write_timeout - time_since_write)
+        
+        devices_queue_status[device_id] = {
+            'logs_in_queue': queue_size,
+            'last_write_time': datetime.fromtimestamp(last_write).isoformat(),
+            'time_since_last_write_seconds': round(time_since_write, 2),
+            'will_flush_at_seconds': round(time_to_timeout, 2),
+            'will_flush_when': (
+                "BATCH_FULL" if queue_size >= state.write_batch_size
+                else f"{time_to_timeout:.1f}s (timeout)"
+            ),
+            'write_batch_size': state.write_batch_size,
+            'write_timeout_seconds': state.write_timeout,
+        }
+        total_queue += queue_size
+    
+    return QueueStatusResponse(
+        status="ok",
+        total_devices=len(devices_queue_status),
+        total_logs_in_queue=total_queue,
+        deduplication_window_seconds=state.dedup_window_seconds,
+        devices=devices_queue_status,
+        timestamp=datetime.now().isoformat()
+    )
+
+
+@app.get("/api/logs/file-info", response_model=LogFileInfoResponse, tags=["Logs"])
+async def get_log_file_info():
+    """
+    Get metadata about log files on disk.
+    
+    Returns:
+        Per-device log file information including:
+        - file_path: Location of log file
+        - file_exists: Whether file exists on disk
+        - file_size_bytes: Size in bytes (0 if missing)
+        - file_size_kb: Size in kilobytes
+        - last_modified_time: When file was last written
+        - logs_in_file: Number of log entries in file
+        - in_memory_cache_size: How many logs currently in RAM cache
+        - is_stale: Whether file hasn't been updated recently (>30s)
+        - freshness_status: Visual indicator of freshness
+    
+    Use this to verify logs are being persisted and check file ages.
+    """
+    state = get_model_state()
+    current_time = time()
+    stale_threshold = 30  # 30 seconds
+    
+    devices_file_info = {}
+    
+    for device_id in state.device_logs.keys():
+        log_file_path = os.path.join(state.logs_directory, f"{device_id}_logs.json")
+        
+        # Get file info if it exists
+        file_exists = os.path.exists(log_file_path)
+        file_size = 0
+        file_mtime = 0
+        logs_in_file = 0
+        
+        if file_exists:
+            try:
+                file_size = os.path.getsize(log_file_path)
+                file_mtime = os.path.getmtime(log_file_path)
+                
+                # Count logs in file
+                with open(log_file_path, 'r') as f:
+                    logs_data = json.load(f)
+                    logs_in_file = len(logs_data) if isinstance(logs_data, list) else 1
+            except Exception as e:
+                print(f"[WARN] Error reading file info for {device_id}: {e}")
+        
+        # Calculate freshness
+        time_since_modified = current_time - file_mtime if file_mtime > 0 else float('inf')
+        is_stale = time_since_modified > stale_threshold
+        
+        if time_since_modified == float('inf'):
+            freshness = "FILE_MISSING"
+        elif time_since_modified < 5:
+            freshness = "🔥 FRESH (< 5s)"
+        elif time_since_modified < 15:
+            freshness = "✅ RECENT (< 15s)"
+        elif time_since_modified < 30:
+            freshness = "⚠️ AGING (< 30s)"
+        else:
+            freshness = "❌ STALE (> 30s)"
+        
+        in_memory = len(state.device_logs.get(device_id, []))
+        
+        devices_file_info[device_id] = {
+            'file_path': log_file_path,
+            'file_exists': file_exists,
+            'file_size_bytes': file_size,
+            'file_size_kb': round(file_size / 1024, 2),
+            'last_modified_time': (
+                datetime.fromtimestamp(file_mtime).isoformat() if file_mtime > 0 else "N/A"
+            ),
+            'last_modified_age_seconds': round(time_since_modified, 2) if time_since_modified != float('inf') else None,
+            'logs_in_file': logs_in_file,
+            'in_memory_cache_size': in_memory,
+            'is_stale': is_stale,
+            'freshness_status': freshness,
+        }
+    
+    return LogFileInfoResponse(
+        status="ok",
+        total_devices=len(devices_file_info),
+        devices=devices_file_info,
+        timestamp=datetime.now().isoformat()
+    )
 
 
 @app.post("/analyze", response_model=RiskScoreResponse, tags=["Analysis"])

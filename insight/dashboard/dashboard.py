@@ -7,7 +7,7 @@ to monitor and investigate insider threats.
 
 import plotly.graph_objects as go
 import plotly.express as px
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Any
 import pandas as pd
 import json
 
@@ -408,18 +408,146 @@ class DashboardCharts:
         
         return fig
 
+    @staticmethod
+    def create_queue_status_chart(queue_data: Dict[str, Any]) -> go.Figure:
+        """
+        Create a chart showing log queue status per device.
+        
+        Args:
+            queue_data: Queue status response from API
+            
+        Returns:
+            Plotly figure
+        """
+        if queue_data['total_devices'] == 0:
+            fig = go.Figure()
+            fig.add_annotation(
+                text="No devices with pending logs",
+                xref="paper", yref="paper",
+                x=0.5, y=0.5, showarrow=False
+            )
+            return fig
+        
+        devices = queue_data['devices']
+        device_names = list(devices.keys())
+        queue_sizes = [devices[d]['logs_in_queue'] for d in device_names]
+        flush_times = [devices[d]['will_flush_at_seconds'] for d in device_names]
+        
+        # Color code based on queue size
+        colors = []
+        for size in queue_sizes:
+            if size == 0:
+                colors.append('#2ECC71')  # Green
+            elif size < 50:
+                colors.append('#F1C40F')  # Yellow
+            else:
+                colors.append('#E74C3C')  # Red
+        
+        fig = go.Figure(data=[go.Bar(
+            x=device_names,
+            y=queue_sizes,
+            marker_color=colors,
+            text=[f'{s} logs' for s in queue_sizes],
+            textposition='auto',
+            hovertemplate='<b>%{x}</b><br>Queued: %{y} logs<extra></extra>'
+        )])
+        
+        fig.update_layout(
+            title='📤 Write Queue Status',
+            xaxis_title='Device',
+            yaxis_title='Logs Pending',
+            height=300,
+            margin=dict(l=40, r=20, t=50, b=60),
+            xaxis_tickangle=-45
+        )
+        
+        return fig
+    
+    @staticmethod
+    def create_file_freshness_chart(file_data: Dict[str, Any]) -> go.Figure:
+        """
+        Create a chart showing log file freshness.
+        
+        Args:
+            file_data: File info response from API
+            
+        Returns:
+            Plotly figure
+        """
+        if file_data['total_devices'] == 0:
+            fig = go.Figure()
+            fig.add_annotation(
+                text="No log files yet",
+                xref="paper", yref="paper",
+                x=0.5, y=0.5, showarrow=False
+            )
+            return fig
+        
+        devices = file_data['devices']
+        device_names = []
+        file_ages = []
+        file_sizes = []
+        colors = []
+        
+        for device_id, info in devices.items():
+            if info['file_exists']:
+                device_names.append(device_id)
+                age = info['last_modified_age_seconds']
+                file_ages.append(age if age is not None else 0)
+                file_sizes.append(info['file_size_kb'])
+                
+                # Color code freshness
+                if age < 5:
+                    colors.append('#2ECC71')  # Green - Fresh
+                elif age < 15:
+                    colors.append('#3498DB')  # Blue - Recent
+                elif age < 30:
+                    colors.append('#F1C40F')  # Yellow - Aging
+                else:
+                    colors.append('#E74C3C')  # Red - Stale
+        
+        if not device_names:
+            fig = go.Figure()
+            fig.add_annotation(
+                text="No active log files",
+                xref="paper", yref="paper",
+                x=0.5, y=0.5, showarrow=False
+            )
+            return fig
+        
+        fig = go.Figure(data=[go.Bar(
+            x=device_names,
+            y=file_ages,
+            marker_color=colors,
+            text=[f'{int(a)}s' for a in file_ages],
+            textposition='auto',
+            hovertemplate='<b>%{x}</b><br>Age: %{y:.1f}s<extra></extra>'
+        )])
+        
+        fig.update_layout(
+            title='📝 Log File Freshness (seconds since update)',
+            xaxis_title='Device',
+            yaxis_title='Age (seconds)',
+            height=300,
+            margin=dict(l=40, r=20, t=50, b=60),
+            xaxis_tickangle=-45
+        )
+        
+        return fig
+
 
 class DashboardGenerator:
     """
     Generates complete HTML dashboard pages.
     """
-    
     @staticmethod
     def generate_dashboard_html(
         risk_distribution: Dict[str, int],
         intent_distribution: Dict[str, int],
         high_risk_users: List[Dict],
-        feature_importance: Dict[str, float]
+        feature_importance: Dict[str, float],
+        queue_data: Optional[Dict[str, Any]] = None,
+        file_data: Optional[Dict[str, Any]] = None
     ) -> str:
         """
         Generate a complete dashboard HTML page.
@@ -429,6 +557,8 @@ class DashboardGenerator:
             intent_distribution: Intent distribution
             high_risk_users: List of high-risk users
             feature_importance: Feature importance scores
+            queue_data: Write queue status (optional)
+            file_data: Log file info (optional)
             
         Returns:
             HTML string
@@ -440,6 +570,18 @@ class DashboardGenerator:
         intent_bar = charts.create_intent_distribution_bar(intent_distribution)
         feature_chart = charts.create_feature_importance_chart(feature_importance)
         users_table = charts.create_high_risk_users_table(high_risk_users)
+        
+        # Generate optional monitoring charts
+        queue_chart_html = ""
+        file_chart_html = ""
+        
+        if queue_data:
+            queue_chart = charts.create_queue_status_chart(queue_data)
+            queue_chart_html = f'<div class="card">{queue_chart.to_html(full_html=False, include_plotlyjs=False)}</div>'
+        
+        if file_data:
+            file_chart = charts.create_file_freshness_chart(file_data)
+            file_chart_html = f'<div class="card">{file_chart.to_html(full_html=False, include_plotlyjs=False)}</div>'
         
         # Convert to HTML
         risk_pie_html = risk_pie.to_html(full_html=False, include_plotlyjs=False)
@@ -583,6 +725,8 @@ class DashboardGenerator:
         <div class="card">
             {users_table_html}
         </div>
+        {queue_chart_html}
+        {file_chart_html}
     </div>
     
     <script>
