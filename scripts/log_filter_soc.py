@@ -382,8 +382,8 @@ class SOCLogFilter:
         Returns:
             (is_noise: bool, reason: str)
         """
-        message = log_entry.get('message', '').lower()
-        process = log_entry.get('process_name', '').lower()
+        message = (log_entry.get('message') or '').lower()
+        process = (log_entry.get('process_name') or '').lower()
         
         # Check against hard blacklist
         for noise_process in self.NOISE_BLACKLIST:
@@ -411,8 +411,8 @@ class SOCLogFilter:
         Returns:
             SecurityContext with extracted fields
         """
-        message = log_entry.get('message', '')
-        hostname = log_entry.get('hostname', log_entry.get('device_id', 'unknown'))
+        message = (log_entry.get('message') or '')
+        hostname = (log_entry.get('hostname') or log_entry.get('device_id') or 'unknown')
         
         # Try to extract IP address
         ip_pattern = r'from\s+([\d.]+|[a-f0-9:]+)'
@@ -468,7 +468,7 @@ class SOCLogFilter:
         
         Returns SecurityContext if event is security-relevant, None otherwise.
         """
-        message = log_entry.get('message', '')
+        message = (log_entry.get('message') or '')
         
         # Try all pattern categories in order of priority
         # Higher priority = more likely to be real security events
@@ -512,9 +512,9 @@ class SOCLogFilter:
         """
         self.stats['total_logs'] += 1
         
-        message = log_entry.get('message', '').lower()
-        process = log_entry.get('process_name', '').lower()
-        logfile = log_entry.get('logfile', '').lower()
+        message = (log_entry.get('message') or '').lower()
+        process = (log_entry.get('process_name') or '').lower()
+        logfile = (log_entry.get('logfile') or '').lower()
         
         # ===== STEP 1: HARD REJECT - Known noise =====
         is_noise, noise_reason = self.is_noise(log_entry)
