@@ -32,6 +32,10 @@ python-dateutil>=2.8.0
 joblib>=1.3.0
 tabulate>=0.9.0
 
+# Log Collection & Monitoring
+psutil>=5.9.0  # Process monitoring for Fluent Bit collector
+requests>=2.31.0  # HTTP client (already included above)
+
 # Remote Log Collection (optional)
 # Windows Event Log support
 wmi>=1.5.1; platform_system == 'Windows'
