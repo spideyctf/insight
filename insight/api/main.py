@@ -1327,8 +1327,8 @@ async def _process_logs_background(
         if logs_to_store:
             state.write_queue[device_id].extend(logs_to_store)
             
-            # Flush if batch size reached or force on last batch
-            await flush_write_queue(device_id, force=False)
+            # Flush immediately (background task processes on-demand, not batched)
+            await flush_write_queue(device_id, force=True)
             
             # Calculate statistics (post-filtering)
             high_risk = sum(1 for log in logs_to_store if log.get('analysis', {}).get('risk_score', 0) >= 50)
