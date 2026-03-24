@@ -46,14 +46,22 @@ import logging
 import platform
 import subprocess
 import requests
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 from enum import Enum
 import tempfile
 import shutil
 import psutil
+from collections import defaultdict
+try:
+    from http.server import HTTPServer, BaseHTTPRequestHandler
+    from urllib.parse import urlparse
+except ImportError:
+    from BaseHTTPServer import HTTPServer, BaseHTTPRequestHandler
+    from urlparse import urlparse
 
 
 # ============================================================
@@ -97,6 +105,150 @@ def setup_logging(log_level=logging.INFO):
 
 
 logger = setup_logging()
+
+
+# ============================================================
+# Log Batching Server (Transforms Fluent Bit output to API format)
+# ============================================================
+class LogBatchingServer(BaseHTTPRequestHandler):
+    """HTTP server that receives logs from Fluent Bit and batches them for the API."""
+    
+    # Class variables (shared across all instances)
+    device_id = "unknown"
+    hostname = "unknown"
+    os_type = "unknown"
+    api_client = None
+    log_buffer = defaultdict(list)
+    buffer_lock = threading.Lock()
+    last_flush = time.time()
+    flush_interval = 5  # seconds
+    batch_size = 10
+    
+    def do_POST(self):
+        """Handle POST requests from Fluent Bit."""
+        try:
+            content_length = int(self.headers.get('Content-Length', 0))
+            body = self.rfile.read(content_length)
+            
+            data = json.loads(body)
+            
+            # Fluent Bit sends as [[timestamp, record], [timestamp, record], ...]
+            # or as a single record depending on configuration
+            if isinstance(data, list) and data and isinstance(data[0], list):
+                # Multiple records
+                records = [record for _, record in data]
+            elif isinstance(data, dict):
+                # Single record
+                records = [data]
+            else:
+                records = []
+            
+            # Add to buffer
+            with LogBatchingServer.buffer_lock:
+                for record in records:
+                    LogBatchingServer.log_buffer[LogBatchingServer.device_id].append(record)
+                
+                # Check if should flush
+                should_flush = (
+                    len(LogBatchingServer.log_buffer[LogBatchingServer.device_id]) >= LogBatchingServer.batch_size or
+                    (time.time() - LogBatchingServer.last_flush) >= LogBatchingServer.flush_interval
+                )
+                
+                if should_flush:
+                    self._flush_logs()
+            
+            # Send 200 OK
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps({
+                "status": "ok",
+                "records_received": len(records),
+                "batch_size": len(LogBatchingServer.log_buffer[LogBatchingServer.device_id])
+            }).encode())
+            
+        except Exception as e:
+            logger.error(f"Error in batching server: {e}")
+            self.send_response(500)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps({"error": str(e)}).encode())
+    
+    @staticmethod
+    def _flush_logs():
+        """Flush buffered logs to the InSight API."""
+        device_id = LogBatchingServer.device_id
+        logs_to_send = LogBatchingServer.log_buffer[device_id]
+        
+        if not logs_to_send or not LogBatchingServer.api_client:
+            return
+        
+        try:
+            # Transform logs to API format
+            payload = {
+                "device_id": device_id,
+                "hostname": LogBatchingServer.hostname,
+                "os": LogBatchingServer.os_type,
+                "logs": logs_to_send,
+                "timestamp": datetime.now().isoformat()
+            }
+            
+            # Send to API
+            response = requests.post(
+                f"{LogBatchingServer.api_client.base_url}/api/logs/ingest",
+                json=payload,
+                timeout=10
+            )
+            
+            if response.status_code == 200:
+                logger.info(f"[FORWARDER] Sent {len(logs_to_send)} logs to API (batch: {len(logs_to_send)})")
+                LogBatchingServer.log_buffer[device_id] = []
+            else:
+                logger.warning(f"[FORWARDER] API returned {response.status_code}: {response.text}")
+        
+        except Exception as e:
+            logger.error(f"[FORWARDER] Failed to send logs: {e}")
+        
+        finally:
+            LogBatchingServer.last_flush = time.time()
+    
+    def log_message(self, format, *args):
+        """Suppress default HTTP server logging."""
+        pass  # Suppress access logs
+
+
+class BatchingHTTPServer(threading.Thread):
+    """Run the log batching server in a separate thread."""
+    
+    def __init__(self, device_id: str, hostname: str, os_type: str, api_client, port: int = 9001):
+        super().__init__(daemon=True)
+        self.port = port
+        self.server = None
+        self.running = False
+        
+        # Set class variables
+        LogBatchingServer.device_id = device_id
+        LogBatchingServer.hostname = hostname
+        LogBatchingServer.os_type = os_type
+        LogBatchingServer.api_client = api_client
+    
+    def run(self):
+        """Run the HTTP server."""
+        try:
+            self.server = HTTPServer(('127.0.0.1', self.port), LogBatchingServer)
+            self.running = True
+            logger.info(f"✓ Log batching server started on 127.0.0.1:{self.port}")
+            self.server.serve_forever()
+        except Exception as e:
+            logger.error(f"Failed to start batching server: {e}")
+            self.running = False
+    
+    def stop(self):
+        """Stop the HTTP server."""
+        if self.server:
+            self.server.shutdown()
+            self.running = False
+            logger.info("Log batching server stopped")
 
 
 # ============================================================
@@ -212,15 +364,16 @@ class FluentBitManager:
 
 
 # ============================================================
-# OUTPUT: HTTP to InSight API
+# OUTPUT: HTTP to Local Log Batching Server
 # ============================================================
+# Logs are sent to local Python server which batches and forwards to API
 [OUTPUT]
     Name            http
     Match           *
-    Host            {self.config.api_host}
-    Port            {self.config.api_port}
-    URI             /api/logs/ingest
-    Format          json
+    Host            127.0.0.1
+    Port            9001
+    URI             /logs
+    Format          json_lines
     json_date_key   ingested_at
     
     # Retry configuration
@@ -229,9 +382,6 @@ class FluentBitManager:
     
     # Headers
     Header          Content-Type application/json
-    Header          X-Device-ID {self.config.device_id}
-    Header          X-Hostname  {self.config.hostname}
-    Header          X-OS-Type   {self.config.os_type}
     
     # Buffering for offline capability
     storage.path    /tmp/fluent-bit-offload
@@ -430,6 +580,13 @@ class FluentBitLogCollector:
             config.device_id
         )
         self.logger = logger
+        self.batching_server = BatchingHTTPServer(
+            config.device_id,
+            config.hostname,
+            config.os_type,
+            self.api_client,
+            port=9001
+        )
     
     def run(self):
         """Start the collector and run monitoring loop."""
@@ -444,9 +601,19 @@ class FluentBitLogCollector:
         else:
             self.logger.info("✓ API is reachable")
         
+        # Start log batching server (bridges Fluent Bit to InSight API)
+        self.logger.info("Starting log batching server...")
+        self.batching_server.start()
+        time.sleep(0.5)  # Give server time to start
+        
+        if not self.batching_server.running:
+            self.logger.error("Failed to start log batching server")
+            sys.exit(1)
+        
         # Start Fluent Bit
         if not self.fb_manager.start():
             self.logger.error("Failed to start Fluent Bit")
+            self.batching_server.stop()
             sys.exit(1)
         
         # Monitoring loop
@@ -459,6 +626,12 @@ class FluentBitLogCollector:
                 if not self.fb_manager.health_check():
                     self.logger.warning("⚠ Fluent Bit health check failed")
                 
+                # Flush any remaining logs
+                with LogBatchingServer.buffer_lock:
+                    pending = len(LogBatchingServer.log_buffer.get(self.config.device_id, []))
+                    if pending > 0 and (time.time() - LogBatchingServer.last_flush) > 10:
+                        LogBatchingServer._flush_logs()
+                
                 # Log status periodically
                 status = self.fb_manager.get_status()
                 if status["running"]:
@@ -470,6 +643,7 @@ class FluentBitLogCollector:
         
         except KeyboardInterrupt:
             self.logger.info("Shutting down...")
+            self.batching_server.stop()
             self.fb_manager.stop()
             sys.exit(0)
     
