@@ -265,8 +265,8 @@ async def write_logs_to_disk(device_id: str, logs: List[Dict[str, Any]]):
     log_file = os.path.join(state.logs_directory, f"{device_id}_logs.json")
     
     try:
-        # Use compact JSON (no indent) for size/speed optimization
-        json_data = json.dumps(logs, default=str)
+        # Format JSON with indentation for readability
+        json_data = json.dumps(logs, default=str, indent=2)
         
         async with aiofiles.open(log_file, 'w') as f:
             await f.write(json_data)
