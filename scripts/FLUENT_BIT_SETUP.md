@@ -27,17 +27,18 @@ The Fluent Bit-based collector replaces the unified SOC collector with a lightwe
          │ • Add metadata            │
          │ • Buffer to disk if down  │
          └────────────┬──────────────┘
-                      │
+                      │ (localhost:9001)
                       ▼
-      ┌─────────────────────────────┐
-      │  Python Orchestrator        │
-      │ (fluent_bit_log_collector)  │
-      │ ═════════════════════════   │
-      │ • Manage daemon lifecycle   │
-      │ • Monitor health            │
-      │ • Handle signals            │
-      └────────────┬────────────────┘
-                   │
+      ┌─────────────────────────────────┐
+      │  Log Batching Server (Python)   │
+      │ (fluent_bit_log_collector.py)   │
+      │ ═════════════════════════════   │
+      │ • Receives individual logs      │
+      │ • Buffers in memory (batch: 10) │
+      │ • Transforms to API format      │
+      │ • Manages timeouts (5 sec)      │
+      └────────────┬────────────────────┘
+                   │ (HTTP POST with retry)
                    ▼
          ┌──────────────────────┐
          │  InSight API         │
@@ -189,22 +190,33 @@ python fluent_bit_log_collector.py --stop
 - **syslog logs**: Regex extracts priority, timestamp, hostname, program, message
 - **systemd logs**: JSON parsing from journal
 
-### 3. Enrichment
-- Adds metadata: `device_id`, `hostname`, `os`, `source: fluent-bit`
+### 3. Metadata Enrichment
+- Adds device_id, hostname, os fields
+- Adds source: "fluent-bit"
 - Adds collection timestamp
 
-### 4. Output
-**Primary**: HTTP POST to `/api/logs/ingest`
-- Batched every 1 second (configurable)
-- Automatic retry (5 attempts)
-- Buffered to `/tmp/fluent-bit-offload/` if API unavailable
+### 4. Batching (NEW - Critical Bridge)
+Fluent Bit sends individual records to **local HTTP server (localhost:9001)**:
 
-**Secondary**: Local JSON backup to `.fluent-bit-state/logs-*.json`
+**Single record from Fluent Bit:**
+```json
+{
+  "source": "fluent-bit",
+  "message": "sudo session opened",
+  "device_id": "kali-vm-01",
+  "hostname": "bb",
+  "os": "Linux",
+  "timestamp": "2026-03-25T10:30:45.123Z"
+}
+```
 
-## API Integration
+**Batching Server:**
+- Accumulates logs in memory (buffer size: 10 records)
+- Or flushes after 5 seconds (whichever comes first)
+- Transforms into API-compatible payload
+- Adds retry logic (5 attempts, 1 second between)
 
-The collector sends logs to the API in this format:
-
+**API-compatible batch:**
 ```json
 {
   "device_id": "kali-vm-01",
@@ -213,24 +225,178 @@ The collector sends logs to the API in this format:
   "logs": [
     {
       "source": "fluent-bit",
-      "message": "sudo[7492]: pam_unix(sudo:session): session opened for user root",
-      "timestamp": "2026-03-24T11:27:27.010967",
-      "severity": "MEDIUM",
-      "logfile": "/var/log/audit/audit.log",
-      "msg_type": "CRED_ACQ",
-      "sequence": "12345"
+      "message": "sudo session opened",
+      "timestamp": "...",
+      ...
     },
-    ...
+    {...},
+    {...}
   ],
-  "timestamp": "2026-03-24T20:57:27.148502"
+  "timestamp": "2026-03-25T10:30:50.456Z"
 }
 ```
 
-The API then applies:
-1. ✅ SOC Filter (security-relevant logs only)
-2. ✅ ML Pipeline (anomaly detection, intent classification)
-3. ✅ Risk Scoring (CRITICAL, HIGH, MEDIUM, LOW)
-4. ✅ Persistence (stores to device-specific JSON)
+### 5. Output
+**Post to /api/logs/ingest:**
+- API validates batch structure
+- Applies SOC security filter (keeps security-relevant only)
+- Runs ML pipeline (anomaly detection, intent classification)
+- Calculates risk scores (CRITICAL, HIGH, MEDIUM, LOW)
+- Persists to device-specific JSON file
+
+**Backup:**
+- Local JSON backup to `.fluent-bit-state/logs-*.json`
+
+## Log Batching Server (Important!)
+
+The **Log Batching Server** is a critical component that bridges Fluent Bit and the InSight API:
+
+### Why It Exists
+
+Fluent Bit's HTTP output sends **individual records** one at a time:
+```
+POST /logs HTTP/1.1
+{record1}
+
+POST /logs HTTP/1.1
+{record2}
+```
+
+But InSight API expects **batched records** with device metadata:
+```
+POST /api/logs/ingest HTTP/1.1
+{
+  "device_id": "kali-vm-01",
+  "hostname": "bb",
+  "os": "Linux",
+  "logs": [{record1}, {record2}, ...],
+  "timestamp": "..."
+}
+```
+
+### How It Works
+
+1. **Listens** on `http://127.0.0.1:9001/logs`
+2. **Receives** individual records from Fluent Bit
+3. **Buffers** logs in memory (default: 10 logs or 5 seconds)
+4. **Transforms** into API-compatible format
+5. **Posts** to `http://{api_host}:{api_port}/api/logs/ingest`
+6. **Retries** up to 5 times if API is unavailable
+7. **Repeats** continuously
+
+### Configuration (Non-Configurable - Built-in)
+
+```python
+batch_size = 10          # Flush every 10 logs
+flush_interval = 5       # OR after 5 seconds
+retry_limit = 5          # Retry up to 5 times
+retry_wait = 1           # 1 second between retries
+listen_port = 9001       # Fixed to localhost:9001
+```
+
+### Debugging the Batching Server
+
+**Check if server is running:**
+```bash
+curl http://127.0.0.1:9001/logs -v
+# Should respond with 400 (POST expected, not data provided)
+```
+
+**View logs:**
+```bash
+tail -f scripts/.fluent-bit-state/fluent-bit.log | grep FORWARDER
+```
+
+**Expected output:**
+```
+[2026-03-25 10:30:45] [INFO] ✓ Log batching server started on 127.0.0.1:9001
+[2026-03-25 10:30:50] [INFO] [FORWARDER] Sent 3 logs to API (batch: 3)
+[2026-03-25 10:30:55] [INFO] [FORWARDER] Sent 5 logs to API (batch: 5)
+```
+
+## API Integration - Complete Flow
+
+### 1. Log Batching Server Payload
+
+The **batching server** (not Fluent Bit directly) sends batches to the API:
+
+```json
+POST http://192.168.29.60:8000/api/logs/ingest
+
+{
+  "device_id": "kali-vm-01",
+  "hostname": "bb",
+  "os": "Linux",
+  "logs": [
+    {
+      "source": "fluent-bit",
+      "message": "sudo[7492]: pam_unix(sudo:session): session opened for user root",
+      "timestamp": "2026-03-25T11:27:27.010967",
+      "severity": "MEDIUM",
+      "logfile": "/var/log/audit/audit.log",
+      "msg_type": "CRED_ACQ",
+      "sequence": "12345",
+      "device_id": "kali-vm-01",
+      "hostname": "bb",
+      "os": "Linux"
+    },
+    {
+      "source": "fluent-bit",
+      "message": "sudo[28810]: bb : TTY=pts/0 USER=root COMMAND=/usr/bin/apt-get install python3-pip",
+      "timestamp": "2026-03-25T11:28:30.234567",
+      "severity": "MEDIUM",
+      "logfile": "/var/log/auth.log",
+      ...
+    }
+  ],
+  "timestamp": "2026-03-25T20:57:50.456Z"
+}
+```
+
+### 2. API Processing Pipeline
+
+The API receives the batch and:
+
+1. ✅ **Validates** structure and required fields
+2. ✅ **Applies SOC Filter** - keeps only security-relevant logs (54 → 2 example)
+3. ✅ **Runs ML Pipeline** - anomaly detection and intent classification
+4. ✅ **Calculates Risk Scores** - CRITICAL/HIGH/MEDIUM/LOW severity
+5. ✅ **Enriches Logs** - adds analysis metadata
+6. ✅ **Persists** to `insight/logs/kali-vm-01_logs.json`
+
+### 3. Expected Log Output
+
+File: `insight/logs/kali-vm-01_logs.json`
+
+```json
+[
+  {
+    "source": "fluent-bit",
+    "message": "sudo session opened for user root",
+    "timestamp": "2026-03-25T11:27:27.010967",
+    "severity": "MEDIUM",
+    "logfile": "/var/log/audit/audit.log",
+    "device_id": "kali-vm-01",
+    "hostname": "bb",
+    "os": "Linux",
+    "ingested_at": "2026-03-25T20:57:50.456789",
+    "analysis": {
+      "risk_score": 42.3,
+      "risk_level": "MEDIUM",
+      "intent_label": "Privilege Escalation",
+      "intent_confidence": 0.81,
+      "anomaly_score": 0.38,
+      "anomaly_label": "unusual_activity",
+      "explanations": [
+        "Risk classification: Medium (42.3/100)",
+        "Privilege escalation detected",
+        "Root access granted to user"
+      ],
+      "timestamp": "2026-03-25T20:57:50.456789"
+    }
+  }
+]
+```
 
 ## State and Persistence
 
