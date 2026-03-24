@@ -4,11 +4,15 @@ AI-powered behavioral analytics for detecting insider threats with explainable p
 
 ## ⚡ Quick Start
 
-**Run demo** (5 min)
+**Start API server**
 ```bash
-python -m uvicorn insight.api.main:app --reload
-python scripts/agent.py --duration 5
-# Open: http://localhost:8000/docs
+python run.py --mode api
+# API documentation: http://localhost:8000/docs
+```
+
+**Run detection pipeline with real data**
+```bash
+python run.py --mode pipeline --input <data_file.csv>
 ```
 
 **Collect remote logs**
@@ -41,10 +45,9 @@ insight/
 ├── scoring/         # Risk scoring (0-100)
 ├── explainability/  # SHAP explanations
 ├── api/             # FastAPI endpoints
-└── data/            # Synthetic data generator
+└── data/            # Data loading utilities (real data)
 
 scripts/
-├── agent.py                    # Demo event generator
 ├── log_collector_agent.py      # Remote log collector
 └── log_viewer.py               # Interactive viewer
 ```

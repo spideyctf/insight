@@ -81,7 +81,6 @@ class InsightPipeline:
         self.config = config or PipelineConfig()
         
         # Pipeline components
-        self.data_generator = None
         self.preprocessor = None
         self.feature_engineer = None
         self.anomaly_detector = None
@@ -97,21 +96,6 @@ class InsightPipeline:
         self.risk_scores: Optional[pd.DataFrame] = None
         
         self.is_trained = False
-    
-    def generate_data(self) -> pd.DataFrame:
-        """Generate synthetic enterprise data."""
-        from insight.data.generator import SyntheticDataGenerator
-        
-        print(f"Generating synthetic data for {self.config.num_users} users over {self.config.days} days...")
-        
-        self.data_generator = SyntheticDataGenerator(seed=self.config.random_state)
-        self.raw_data = self.data_generator.generate_dataset(
-            num_users=self.config.num_users,
-            days=self.config.days
-        )
-        
-        print(f"Generated {len(self.raw_data)} activity records")
-        return self.raw_data
     
     def load_data(self, filepath: str) -> pd.DataFrame:
         """Load data from file."""
@@ -132,7 +116,7 @@ class InsightPipeline:
         from insight.preprocessing.pipeline import DataPreprocessor
         
         if self.raw_data is None:
-            raise ValueError("No data available. Call generate_data() or load_data() first.")
+            raise ValueError("No data available. Call load_data() first.")
         
         print("Preprocessing data...")
         
