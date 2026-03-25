@@ -543,7 +543,7 @@ class APIClient:
         """Check API health."""
         try:
             response = requests.get(
-                f"{self.base_url}/api/health",
+                f"{self.base_url}/health",
                 timeout=5
             )
             return response.status_code == 200, response.text
@@ -554,7 +554,7 @@ class APIClient:
         """Get InSight configuration from API."""
         try:
             response = requests.get(
-                f"{self.base_url}/api/config",
+                f"{self.base_url}/status",
                 timeout=5
             )
             if response.status_code == 200:
