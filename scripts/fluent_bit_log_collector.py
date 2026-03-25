@@ -377,7 +377,6 @@ class FluentBitManager:
     
     # Retry configuration
     Retry_Limit     5
-    retry_wait      1
     
     # Headers
     Header          Content-Type application/json
