@@ -183,13 +183,14 @@ class WindowsEventLogCollector(SystemLogCollector):
 
 
 class LinuxLogCollector(SystemLogCollector):
-    """Collects logs from Linux syslog and auth logs."""
+    """Collects logs from Linux syslog, auth logs, and auditd."""
     
     def __init__(self, device_id: str):
         """Initialize Linux log collector."""
         super().__init__(device_id)
         self.syslog_path = '/var/log/syslog'
         self.auth_path = '/var/log/auth.log'
+        self.audit_path = '/var/log/audit/audit.log'
         self.last_line_position = {}
         
         # Check for journalctl (systemd)
@@ -206,6 +207,12 @@ class LinuxLogCollector(SystemLogCollector):
     def get_logs(self) -> List[Dict[str, Any]]:
         """Get Linux system logs."""
         logs = []
+        
+        # Collect from auditd (most important for security)
+        logger.info(f"DEBUG: Checking auditd logs at {self.audit_path}")
+        audit_logs = self._read_audit_logs()
+        logger.info(f"DEBUG: Got {len(audit_logs)} logs from auditd")
+        logs.extend(audit_logs)
         
         # Try journalctl first (systemd - applies to modern Linux including Kali)
         if self.has_journalctl:
@@ -246,6 +253,107 @@ class LinuxLogCollector(SystemLogCollector):
         logs.extend(terminal_logs)
         
         return logs
+    
+    def _read_audit_logs(self) -> List[Dict[str, Any]]:
+        """Read auditd logs from /var/log/audit/audit.log with security filtering."""
+        logs = []
+        
+        try:
+            if not os.path.exists(self.audit_path):
+                logger.warning(f"Audit log not found: {self.audit_path}")
+                return logs
+            
+            # Try with sudo if permission denied
+            try:
+                with open(self.audit_path, 'r', errors='ignore') as f:
+                    lines = f.readlines()[-500:]  # Last 500 lines
+            except PermissionError:
+                logger.warning(f"Permission denied reading {self.audit_path}, trying with sudo...")
+                try:
+                    import subprocess
+                    result = subprocess.run(
+                        ['sudo', 'tail', '-500', self.audit_path],
+                        capture_output=True,
+                        text=True,
+                        timeout=5
+                    )
+                    if result.returncode == 0:
+                        lines = result.stdout.split('\n')
+                    else:
+                        logger.error(f"sudo tail failed: {result.stderr}")
+                        return logs
+                except Exception as e:
+                    logger.warning(f"Failed to read audit logs with sudo: {e}")
+                    return logs
+            
+            # Parse auditd log format
+            # Example: type=EXECVE msg=audit(1234567890.123:456): argc=2 a0="/bin/ls" ...
+            for line in lines:
+                if line.strip():
+                    parsed = self._parse_audit_line(line)
+                    if parsed:
+                        logs.append(parsed)
+        
+        except Exception as e:
+            logger.error(f"Error reading audit logs: {e}")
+        
+        return logs
+    
+    def _parse_audit_line(self, line: str) -> Dict[str, Any]:
+        """Parse an auditd log line."""
+        try:
+            msg = line.strip()
+            
+            # Extract type (EXECVE, SYSCALL, etc.)
+            log_type = 'UNKNOWN'
+            if 'type=' in msg:
+                type_part = msg.split('type=')[1].split()[0]
+                log_type = type_part.strip()
+            
+            # Extract timestamp if available
+            timestamp = datetime.now().isoformat()
+            if 'msg=audit(' in msg:
+                try:
+                    audit_time = msg.split('msg=audit(')[1].split(':')[0]
+                    timestamp = datetime.fromtimestamp(float(audit_time)).isoformat()
+                except:
+                    pass
+            
+            # Build structured log entry
+            return {
+                'source': 'linux_auditd',
+                'log_type': 'auditd',
+                'logfile': 'auditd',
+                'device_id': self.device_id,
+                'hostname': self.hostname,
+                'timestamp': timestamp,
+                'message': msg,
+                'audit_type': log_type,
+                'severity': self._extract_audit_severity(msg, log_type),
+                'os': 'Linux'
+            }
+        except Exception as e:
+            logger.debug(f"Error parsing audit line: {e}")
+            return {}
+    
+    def _extract_audit_severity(self, message: str, log_type: str) -> str:
+        """Extract severity from auditd log."""
+        msg_lower = message.lower()
+        log_type_lower = log_type.lower()
+        
+        # Critical audit types
+        if any(x in log_type_lower for x in ['execve', 'syscall', 'open', 'execveat']):
+            return 'HIGH'
+        
+        # Higher severity keywords
+        if any(x in msg_lower for x in ['denied', 'failed', 'error', 'exit=-']):
+            return 'HIGH'
+        
+        # Medium severity
+        if any(x in msg_lower for x in ['uid=0', 'gid=0', 'sudo', 'exit=0']):
+            return 'MEDIUM'
+        
+        return 'MEDIUM'
     
     def _get_terminal_commands(self) -> List[Dict[str, Any]]:
         """Capture terminal commands from bash history and audit logs."""
