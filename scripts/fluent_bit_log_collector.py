@@ -390,7 +390,6 @@ class FluentBitManager:
     Match           *
     Path            {STATE_DIR}/logs-%Y%m%d-%H%M%S.json
     Format          json_lines
-    json_date_key   ingested_at
 """
         return config_content
     
