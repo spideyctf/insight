@@ -360,7 +360,6 @@ class FluentBitManager:
     Record  device_id            {self.config.device_id}
     Record  hostname             {self.config.hostname}
     Record  os                   {self.config.os_type}
-    Record  collection_timestamp ${{TIMESTAMP}}
 
 
 # ============================================================
