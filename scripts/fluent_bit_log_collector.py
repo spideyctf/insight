@@ -380,11 +380,6 @@ class FluentBitManager:
     
     # Headers
     Header          Content-Type application/json
-    
-    # Buffering for offline capability
-    storage.path    /tmp/fluent-bit-offload
-    storage.sync    normal
-    storage.metrics on
 
 
 # ============================================================
