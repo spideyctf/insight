@@ -391,7 +391,6 @@ class FluentBitManager:
     Path            {STATE_DIR}/logs-%Y%m%d-%H%M%S.json
     Format          json_lines
     json_date_key   ingested_at
-    storage.total_limit_size 500M
 """
         return config_content
     
