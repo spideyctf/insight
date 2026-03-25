@@ -104,7 +104,7 @@ def check_api_endpoint(host: str, port: int, ssl: bool = False):
     
     try:
         response = requests.get(
-            f"{api_url}/api/health",
+            f"{api_url}/health",
             timeout=5,
             verify=False
         )
