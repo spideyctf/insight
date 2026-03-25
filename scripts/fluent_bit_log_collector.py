@@ -372,7 +372,6 @@ class FluentBitManager:
     Host            127.0.0.1
     Port            9001
     URI             /logs
-    Format          json_lines
     json_date_key   ingested_at
     
     # Retry configuration
@@ -389,7 +388,7 @@ class FluentBitManager:
     Name            file
     Match           *
     Path            {STATE_DIR}/logs-%Y%m%d-%H%M%S.json
-    Format          json_lines
+    Format          json
 """
         return config_content
     
