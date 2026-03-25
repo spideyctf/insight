@@ -421,8 +421,11 @@ class FluentBitManager:
                 self.logger.error("fluent-bit binary not found in PATH")
                 return False
             
-            # Start Fluent Bit process
+            # Start Fluent Bit process with sudo for log file access
+            # Required because /var/log/audit/audit.log is root-readable only
             cmd = [
+                "sudo",
+                "-n",  # Non-interactive (fail if password needed)
                 fluentbit_cmd,
                 "-c", str(config_path),
                 "-v"
@@ -433,8 +436,23 @@ class FluentBitManager:
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True
+                text=True,
+                bufsize=1
             )
+            
+            # Check if process started successfully (give it 2 seconds)
+            time.sleep(0.5)
+            if self.process.poll() is not None:
+                # Process already exited - get error message
+                _, stderr = self.process.communicate()
+                error_msg = stderr.strip() if stderr else "Unknown error"
+                self.logger.error(f"Fluent Bit failed to start: {error_msg}")
+                if "sudo" in error_msg.lower():
+                    self.logger.error("SOLUTION: Configure passwordless sudo for Fluent Bit:")
+                    self.logger.error("  1. Run: sudo visudo")
+                    self.logger.error("  2. Add line: %adm ALL=(ALL) NOPASSWD: /usr/local/bin/fluent-bit")
+                    self.logger.error("  3. Add user to adm group: sudo usermod -aG adm $USER")
+                return False
             
             # Save PID
             PID_FILE.write_text(str(self.process.pid))
