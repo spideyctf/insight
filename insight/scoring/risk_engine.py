@@ -473,6 +473,15 @@ class RuleBasedDetectionEngine:
         'less', 'man', 'help', 'which', 'type', 'history', 'clear'
     },
     
+    # MEDIUM risk - investigate
+    MEDIUM_RISK_COMMANDS = {
+        'apt-get', 'apt', 'yum', 'dnf', 'pacman', 'brew',  # package management
+        'systemctl', 'service', 'restart', 'start', 'stop',  # service management
+        'curl', 'wget',  # could be exfil without dangerous args
+        'tar', 'zip', 'gzip',  # compression
+        'su', 'sudo',  # privilege escalation (base)
+    },
+    
     # HIGH risk - immediate alert
     HIGH_RISK_RULES = [
         # Port scanning
@@ -521,7 +530,8 @@ class RuleBasedDetectionEngine:
     def __init__(self):
         """Initialize detection engine."""
         self.event_buffer: Dict[Tuple[int, str], Dict] = {}  # (pid, timestamp) -> event
-        self.seen_events: Set[str] = set()  # Deduplication
+        self.seen_events: Set[str] = set()  # Deduplication: (timestamp + pid + command)
+        self.parser_cache: Dict[str, Dict] = {}  # Cache parsed commands
     
     def should_ignore(self, command: str, user: str, full_message: str) -> bool:
         """Check if event should be ignored."""
@@ -607,51 +617,98 @@ class RuleBasedDetectionEngine:
     def apply_detection_rules(self, event: AuditEvent) -> Tuple[str, float, List[str]]:
         """
         Apply detection rules to an event.
+        Hierarchy: Ignore → LOW → HIGH → MEDIUM → DEFAULT
         
         Returns:
             (event_type, risk_score, explanations)
         """
         cmd_lower = event.command.lower()
-        full_cmd = event.full_command.lower()
+        full_cmd_lower = event.full_command.lower()
+        args_str = ' '.join(event.args).lower()
         
-        # Check if should ignore
-        if self.should_ignore(event.command, event.user, full_cmd):
-            return 'ignored', 0, ['Noise - system event']
+        # STEP 1: Check if should ignore (noise processes)
+        if self.should_ignore(event.command, event.user, full_cmd_lower):
+            return 'ignored', 5, ['System/noise process - ignored']
         
-        # Check LOW risk commands
+        # STEP 2: Check LOW risk commands - normal user activities
         if cmd_lower in self.LOW_RISK_COMMANDS:
-            return 'normal', 15, [f'Normal command: {event.command}']
+            return 'normal_activity', 15, [f'Normal command: {event.command}']
         
-        # Apply HIGH risk rules
-        for cmd_pattern, (arg_pattern, *detection_types) in self.HIGH_RISK_RULES:
-            if cmd_lower == cmd_pattern.lower():
-                # Check if arg matches
-                if any(arg_pattern.lower() in arg.lower() for arg in event.args):
-                    det_type = f"{cmd_pattern}_attack"
-                    explanations = [
-                        f'⚠ HIGH RISK: {cmd_pattern} with {arg_pattern}',
-                        f'Command: {event.full_command}',
-                        f'User: {event.user}'
-                    ]
-                    return det_type, 85, explanations
+        # STEP 3: Check HIGH risk commands with dangerous patterns
+        # Check for port scanners
+        if cmd_lower in ['nmap', 'masscan']:
+            return f'{cmd_lower}_scan', 90, [f'⚠ HIGH RISK: Active port scanner detected: {event.command}', f'User: {event.user}']
         
-        # Apply MEDIUM risk rules
-        for cmd_pattern, detection_types in self.MEDIUM_RISK_RULES:
-            if cmd_lower == cmd_pattern.lower():
-                det_type = f"{cmd_pattern}_medium_risk"
-                explanations = [
-                    f'⚠ MEDIUM RISK: {event.command} execution',
-                    f'Command: {event.full_command}',
-                    f'User: {event.user}'
-                ]
-                return det_type, 55, explanations
+        # Check for reverse shells / interactive shells
+        if cmd_lower in ['nc', 'netcat']:
+            if any(x in args_str for x in ['-l', '-e', '-c', '|', '/bin/bash', '/bin/sh']):
+                return 'reverse_shell', 95, [f'⚠ CRITICAL: Reverse shell detected', f'Command: {full_cmd_lower}', f'User: {event.user}']
+            else:
+                return 'netcat_suspicious', 70, [f'⚠ MEDIUM: netcat usage detected', f'Command: {full_cmd_lower}']
         
-        # Default: MEDIUM for any unknown command with sudo
-        if 'sudo' in full_cmd:
-            return 'sudo_usage', 50, [f'Sudo usage: {event.full_command}']
+        if cmd_lower in ['bash', 'sh']:
+            if '-i' in event.args or 'i' in ''.join(event.args):
+                return 'interactive_shell', 85, [f'⚠ HIGH RISK: Interactive shell requested', f'Command: {full_cmd_lower}']
         
-        # Default: LOW for user commands
-        return 'user_command', 20, [f'User command: {event.full_command}']
+        # Check for permission abuse (chmod 777, etc)
+        if cmd_lower == 'chmod':
+            if '777' in args_str or '666' in args_str:
+                return 'permission_abuse', 92, [f'⚠ CRITICAL: Dangerous permission change (777/666)', f'Command: {full_cmd_lower}', f'User: {event.user}']
+            elif any(x in args_str for x in ['444', '644']):
+                return 'permission_change', 65, [f'⚠ MEDIUM: Permission modification', f'Command: {full_cmd_lower}']
+            else:
+                return 'chmod_other', 40, [f'Permission change: {full_cmd_lower}']
+        
+        # Check for ownership abuse
+        if cmd_lower == 'chown':
+            if 'root:' in args_str or ':root' in args_str:
+                return 'ownership_escalation', 85, [f'⚠ HIGH RISK: Ownership change to root', f'Command: {full_cmd_lower}']
+        
+        # Check for data exfiltration tools
+        if cmd_lower == 'wget' or cmd_lower == 'curl':
+            if any(x in full_cmd_lower for x in ['http://', 'https://', 'ftp://']):
+                return 'potential_exfil', 70, [f'⚠ Data transfer tool: {event.command}', f'Command: {full_cmd_lower}']
+        
+        if cmd_lower in ['scp', 'sftp']:
+            return 'file_transfer', 65, [f'⚠ File transfer via {event.command}', f'User: {event.user}']
+        
+        # Check for backdoor tools
+        if cmd_lower == 'ssh-keygen':
+            return 'ssh_keygen', 75, [f'⚠ SSH key generation: {event.command}', f'User: {event.user}']
+        
+        # STEP 4: Check MEDIUM risk commands
+        if cmd_lower in self.MEDIUM_RISK_COMMANDS:
+            if cmd_lower in ['apt-get', 'apt', 'yum', 'dnf', 'pacman']:
+                if 'install' in args_str or 'remove' in args_str or 'update' in args_str:
+                    return 'package_mgmt', 45, [f'Package management via {event.command}', f'User: {event.user}']
+                else:
+                    return 'package_query', 20, [f'Normal package operation']
+            
+            if cmd_lower in ['systemctl', 'service']:
+                if any(x in args_str for x in ['start', 'stop', 'restart', 'enable', 'disable']):
+                    return 'service_management', 50, [f'Service management: {event.command}', f'User: {event.user}']
+            
+            if cmd_lower == 'sudo':
+                # Already handled in detect() but just in case
+                return 'sudo_invocation', 50, [f'Sudo usage: {event.command}', f'User: {event.user}']
+            
+            if cmd_lower == 'su':
+                return 'su_invocation', 55, [f'User switch: {event.command}', f'User: {event.user}']
+            
+            if cmd_lower in ['curl', 'wget']:
+                return 'http_tool', 40, [f'HTTP utility: {event.command}']
+            
+            if cmd_lower in ['tar', 'zip', 'gzip']:
+                return 'compression', 35, [f'Compression tool: {event.command}']
+        
+        # STEP 5: Default behavior - unknown command
+        # If we got here, it's an unknown command
+        # Check for suspicious patterns
+        if any(x in full_cmd_lower for x in ['|', '&&', ';', '`', '$(']):
+            return 'shell_construct', 40, [f'Shell construct detected: {event.command}']
+        
+        # Unknown command - LOW priority
+        return 'user_command', 25, [f'Unknown user command: {event.command}']
     
     def detect(self, log_entry: Dict[str, any]) -> Dict[str, any]:
         """
@@ -690,22 +747,46 @@ class RuleBasedDetectionEngine:
         # Handle sudo logs: "Mar 24 11:12:20 bb sudo[28810]: bb : ... COMMAND=/usr/bin/apt-get install python3-pip"
         elif 'sudo' in message.lower() and 'COMMAND=' in message:
             try:
-                cmd_part = message.split('COMMAND=')[1]
-                cmd_and_args = cmd_part.split()[0]  # Get first token
-                command = cmd_and_args.split('/')[-1]  # basename
-                args = cmd_part.split()[1:] if len(cmd_part.split()) > 1 else []
+                # Extract user: look for pattern "sudo[PID]: USER :" 
+                # Example: "sudo[28810]:       bb : TTY=..."
+                user = 'unknown'
+                if 'sudo[' in message:
+                    after_sudo = message.split('sudo[')[1]  # Get everything after "sudo["
+                    after_pid_colon = after_sudo.split(':')[1] if ':' in after_sudo else ''  # Get after first colon
+                    user_match = after_pid_colon.strip().split()[0] if after_pid_colon.strip() else 'unknown'
+                    if user_match and user_match not in ['', 'TTY=', 'PWD=', 'USER=', 'COMMAND=']:
+                        user = user_match
+                    # Fallback: check for USER= field
+                    if 'USER=' in message:
+                        user_part = message.split('USER=')[1].split()[0]
+                        if user_part and user_part != user:
+                            user = user_part  # Who ran the command (elevated to)
                 
-                user_part = message.split(':')[3] if ':' in message else 'unknown'
-                user = user_part.strip().split()[0] if user_part.strip() else 'unknown'
+                # Extract command and arguments
+                cmd_part = message.split('COMMAND=')[1].strip()
+                full_cmd_tokens = cmd_part.split()
+                command = full_cmd_tokens[0].split('/')[-1]  # basename
+                args = full_cmd_tokens[1:] if len(full_cmd_tokens) > 1 else []
+                
+                # Generate dedup key: timestamp + pid + command
+                pid_match = re.search(r'sudo\[(\d+)\]', message)
+                pid = pid_match.group(1) if pid_match else '0'
+                dedup_key = f"{log_entry.get('timestamp', '')}_{pid}_{command}_{' '.join(args[:2])}"
+                
+                # Skip if already seen
+                if dedup_key in self.seen_events:
+                    return {'risk_score': 0, 'risk_level': 'Low', 'event_type': 'duplicate', 'deduped': True}
+                self.seen_events.add(dedup_key)
                 
                 event = AuditEvent(
                     command=command,
                     args=args,
                     user=user,
+                    pid=int(pid),
                     timestamp=log_entry.get('timestamp', ''),
                     raw_log=message
                 )
-            except Exception:
+            except Exception as e:
                 return {'risk_score': 10, 'risk_level': 'Low', 'event_type': 'parse_error'}
         else:
             # Generic message - apply light detection
