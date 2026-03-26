@@ -1238,36 +1238,34 @@ async def _process_logs_background(
                     print(f"  🚨 {attack['attack_type']}: {attack['warning']}")
         
         # Process only filtered security logs (not noise)
+        # Import rule-based detection engine
+        from insight.scoring.risk_engine import RuleBasedDetectionEngine
+        detection_engine = RuleBasedDetectionEngine()
+        
         for log_dict in filtered_logs:
             try:
-                analysis_result = {}
+                # ============================================================
+                # STEP 2: Apply rule-based detection (HIGH-quality scoring)
+                # ============================================================
+                detection_result = detection_engine.detect(log_dict)
                 
-                # If we have a pipeline, run full analysis
-                if pipeline:
-                    analysis_result = pipeline.analyze_log(log_dict)
-                    analysis_count += 1
-                else:
-                    # Fallback: basic severity mapping
-                    severity = log_dict.get('severity', 'MEDIUM')
-                    
-                    # Map severity to risk level
-                    severity_map = {'HIGH': 'HIGH', 'CRITICAL': 'HIGH', 'MEDIUM': 'MEDIUM', 'LOW': 'LOW'}
-                    risk_level = severity_map.get(severity, 'MEDIUM')
-                    
-                    # Estimate risk score from severity
-                    score_map = {'CRITICAL': 85, 'HIGH': 60, 'MEDIUM': 30, 'LOW': 15}
-                    risk_score = score_map.get(severity, 30)
-                    
-                    analysis_result = {
-                        'risk_score': float(risk_score),
-                        'risk_level': risk_level,
-                        'intent_label': 'Unknown',
-                        'intent_confidence': 0.5,
-                        'anomaly_score': 0.3,
-                        'anomaly_label': 'normal',
-                        'explanations': ['Log severity-based scoring'],
-                        'timestamp': datetime.now().isoformat(),
-                    }
+                # Map detection result to analysis format
+                analysis_result = {
+                    'event_type': detection_result.get('event_type', 'unknown'),
+                    'command': detection_result.get('command', ''),
+                    'args': detection_result.get('args', ''),
+                    'user': detection_result.get('user', ''),
+                    'risk_score': float(detection_result.get('risk_score', 15)),
+                    'risk_level': detection_result.get('risk_level', 'Low'),
+                    'intent_label': 'Detected' if detection_result.get('event_type') != 'normal' else 'Normal',
+                    'intent_confidence': 0.85 if detection_result.get('event_type') != 'normal' else 0.7,
+                    'anomaly_score': 0.5 if detection_result.get('event_type') != 'normal' else 0.2,
+                    'anomaly_label': 'anomaly' if detection_result.get('event_type') != 'normal' else 'normal', 
+                    'explanations': detection_result.get('explanations', ['Rule-based detection']),
+                    'timestamp': datetime.now().isoformat(),
+                }
+                
+                analysis_count += 1
                 
                 # Enrich log with analysis
                 enriched_log = {
