@@ -665,6 +665,8 @@ class RuleBasedDetectionEngine:
         logfile = log_entry.get('logfile', '')
         
         # Parse command from various log types
+        event = None
+        
         # Handle auditd format: "type=EXECVE ... a0="command" a1=arg"
         if 'type=' in message and 'msg=audit(' in message:
             parsed = self.parse_auditd_line(message)
@@ -681,6 +683,9 @@ class RuleBasedDetectionEngine:
                     timestamp=parsed.get('audit_ts', ''),
                     raw_log=message
                 )
+            else:
+                # Auditd non-EXECVE record (SYSCALL, PATH, etc) - skip
+                return {'risk_score': 5, 'risk_level': 'Low', 'event_type': 'auditd_generic'}
         
         # Handle sudo logs: "Mar 24 11:12:20 bb sudo[28810]: bb : ... COMMAND=/usr/bin/apt-get install python3-pip"
         elif 'sudo' in message.lower() and 'COMMAND=' in message:
@@ -722,6 +727,10 @@ class RuleBasedDetectionEngine:
             else:
                 return {'risk_score': 15, 'risk_level': 'Low', 'event_type': 'normal'}
         
+        # Ensure event was created before applying rules
+        if not event:
+            return {'risk_score': 5, 'risk_level': 'Low', 'event_type': 'parse_failed'}
+        
         # Apply rules
         event_type, risk_score, explanations = self.apply_detection_rules(event)
         
@@ -744,30 +753,3 @@ class RuleBasedDetectionEngine:
             'source': 'auditd_rule_detection',
             'timestamp': event.timestamp or datetime.now().isoformat()
         }
-    
-    # Test scoring
-    risk_score, risk_level, factors = engine.compute_risk_score(
-        anomaly_score=0.75,
-        intent_code=2,  # Suspicious
-        intent_confidence=0.85,
-        record=sample_record
-    )
-    
-    print(f"\nUser: {sample_record['user_id']}")
-    print(f"Risk Score: {risk_score:.1f}")
-    print(f"Risk Level: {risk_level}")
-    print(f"\nContributing Factors:")
-    for factor in factors:
-        print(f"  • {factor['factor']}: +{factor['score']:.1f}")
-    
-    # Test assessment
-    assessment = engine.get_assessment(
-        user_id=sample_record['user_id'],
-        anomaly_score=0.75,
-        intent_code=2,
-        intent_confidence=0.85,
-        record=sample_record
-    )
-    
-    print(f"\nRisk Assessment Object:")
-    print(f"  {assessment}")
