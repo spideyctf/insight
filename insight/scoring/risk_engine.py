@@ -530,7 +530,6 @@ class RuleBasedDetectionEngine:
     def __init__(self):
         """Initialize detection engine."""
         self.event_buffer: Dict[Tuple[int, str], Dict] = {}  # (pid, timestamp) -> event
-        self.seen_events: Set[str] = set()  # Deduplication: (timestamp + pid + command)
         self.parser_cache: Dict[str, Dict] = {}  # Cache parsed commands
     
     def should_ignore(self, command: str, user: str, full_message: str) -> bool:
@@ -768,15 +767,9 @@ class RuleBasedDetectionEngine:
                 command = full_cmd_tokens[0].split('/')[-1]  # basename
                 args = full_cmd_tokens[1:] if len(full_cmd_tokens) > 1 else []
                 
-                # Generate dedup key: timestamp + pid + command
+                # Extract PID for event tracking
                 pid_match = re.search(r'sudo\[(\d+)\]', message)
                 pid = pid_match.group(1) if pid_match else '0'
-                dedup_key = f"{log_entry.get('timestamp', '')}_{pid}_{command}_{' '.join(args[:2])}"
-                
-                # Skip if already seen
-                if dedup_key in self.seen_events:
-                    return {'risk_score': 0, 'risk_level': 'Low', 'event_type': 'duplicate', 'deduped': True}
-                self.seen_events.add(dedup_key)
                 
                 event = AuditEvent(
                     command=command,
