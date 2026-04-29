@@ -1,0 +1,40 @@
+{
+  "risk_level_thresholds": {
+    "high": 75,
+    "medium": 40
+  },
+  "scores": {
+    "ignored": 5,
+    "normal_activity": 15,
+    "port_scan": 90,
+    "reverse_shell": 95,
+    "netcat_suspicious": 70,
+    "interactive_shell": 85,
+    "permission_abuse": 92,
+    "permission_change": 65,
+    "chmod_other": 40,
+    "ownership_escalation": 85,
+    "potential_exfil": 70,
+    "file_transfer": 65,
+    "ssh_keygen": 75,
+    "package_mgmt": 45,
+    "package_query": 20,
+    "service_management": 50,
+    "sudo_invocation": 50,
+    "su_invocation": 55,
+    "http_tool": 40,
+    "compression": 35,
+    "shell_construct": 40,
+    "user_command": 25,
+    "generic_permission_abuse": 85,
+    "generic_privilege_escalation": 50,
+    "generic_normal": 15,
+    "parse_error": 5,
+    "empty_execve": 5,
+    "empty_syscall": 5,
+    "parse_failed": 5,
+    "sudo_parse_error": 10,
+    "rule_engine_error": 15,
+    "detect_error": 15
+  }
+}

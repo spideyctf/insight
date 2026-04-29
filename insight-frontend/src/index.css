@@ -12,8 +12,8 @@
   }
 
   body {
-    @apply bg-black-950 text-cyan-400 font-sans;
-    background-color: #0a0a0a;
+    @apply bg-matte-black text-matte-white font-sans;
+    background-color: #111111;
     color-scheme: dark;
   }
 
@@ -29,11 +29,11 @@
 
 @layer components {
   .btn-primary {
-    @apply px-4 py-2 bg-cyan-500 hover:bg-cyan-600 text-black font-semibold rounded-lg transition-all duration-300 shadow-lg shadow-cyan-500/50 hover:shadow-cyan-500/70 disabled:opacity-50 disabled:cursor-not-allowed;
+    @apply px-4 py-2 bg-matte-silver hover:bg-white text-matte-black font-medium transition-all duration-300 uppercase tracking-widest text-[10px] disabled:opacity-50 disabled:cursor-not-allowed;
   }
 
   .btn-secondary {
-    @apply px-4 py-2 bg-black-700 hover:bg-black-600 text-cyan-400 rounded-lg font-semibold transition-colors border border-cyan-500/30;
+    @apply px-4 py-2 bg-transparent hover:bg-matte-silver/5 text-matte-silver rounded-none font-medium transition-colors border border-matte-silver-muted/30 uppercase tracking-widest text-[10px];
   }
 
   .badge {

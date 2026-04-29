@@ -1,0 +1,72 @@
+import os
+import re
+from google import genai
+from typing import List, Dict
+
+class LogExplainer:
+    """
+    Agent responsible for translating technical security logs into 
+    human-readable 'Easy Language' for SOC analysts using Gemini AI.
+    """
+    
+    def __init__(self):
+        # Configure Gemini API
+        # Using the key provided by the user
+        self.api_key = "REDACTED_GOOGLE_API_KEY"
+        self.client = genai.Client(api_key=self.api_key)
+        
+        # Fallback patterns
+        self.rules = [
+            {
+                "id": "priv_esc_sudo",
+                "pattern": r"sudo\[\d+\]: pam_unix\(sudo:session\): session opened for user root\(uid=0\) by (\w+)",
+                "template": "Critical privilege escalation: user '{0}' successfully gained root access via sudo."
+            }
+        ]
+
+    def explain(self, raw_log: str) -> str:
+        """
+        Analyzes a raw log string and returns a human-readable explanation via Gemini.
+        """
+        try:
+            prompt = (
+                "Role: Security Analyst. Task: Translate this technical log into a short, "
+                "one-sentence human-readable explanation. Focus on 'who did what'. "
+                "Keep it under 15 words.\n\n"
+                f"Log: {raw_log}"
+            )
+            
+            response = self.client.models.generate_content(
+                model='gemini-2.0-flash',  
+                contents=prompt
+            )
+            if response.text:
+                return response.text.strip().replace('"', '')
+        except Exception as e:
+            error_msg = str(e)
+            if "429" in error_msg:
+                print("[AI Agent] Rate limit (429) hit. Waiting for quota...")
+            elif "404" in error_msg:
+                print(f"[AI Agent] Model not found (404): {error_msg}")
+            else:
+                print(f"Gemini API Error: {error_msg}")
+            
+        # Rule Fallback (Crucial for 429/404 handling)
+        for rule in self.rules:
+            match = re.search(rule["pattern"], raw_log)
+            if match:
+                return rule["template"].format(*match.groups())
+        
+        # Generic Cleaning Fallback
+        cleaned = re.sub(r"^[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+[\w-]+\s+[\w\[\]\d\(\)\:]+\s*", "", raw_log)
+        if len(cleaned) < len(raw_log) and cleaned:
+            return f"System activity: {cleaned[:50]}..."
+        
+        return raw_log
+
+    def explain_bulk(self, raw_logs: List[str]) -> List[str]:
+        """ Batch process logs for better performance """
+        return [self.explain(log) for log in raw_logs]
+
+# Singleton instance
+explainer_agent = LogExplainer()

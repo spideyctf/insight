@@ -1,5 +1,5 @@
 import React from "react";
-import { ChevronDown, Zap, Wifi } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { Device } from "../types/index";
 
 interface DeviceTableProps {
@@ -12,17 +12,17 @@ interface DeviceTableProps {
 }
 
 const getRiskScoreColor = (score: number) => {
-  if (score >= 70) return "text-red-400 bg-red-500/10";
-  if (score >= 50) return "text-orange-400 bg-orange-500/10";
-  if (score >= 30) return "text-yellow-400 bg-yellow-500/10";
-  return "text-green-400 bg-green-500/10";
+  if (score >= 70) return "text-red-500";
+  if (score >= 50) return "text-orange-500";
+  if (score >= 30) return "text-amber-500";
+  return "text-emerald-500";
 };
 
-const getStatusBadge = (status: string) => {
+const getStatusBadgeStyles = (status: string) => {
   if (status === "online") {
-    return "bg-green-500/20 text-green-400 border border-green-500/30";
+    return "text-emerald-500 border-emerald-500/20";
   }
-  return "bg-red-500/20 text-red-400 border border-red-500/30";
+  return "text-red-500 border-red-500/20";
 };
 
 const SortableHeader: React.FC<{
@@ -37,17 +37,17 @@ const SortableHeader: React.FC<{
   return (
     <button
       onClick={() => sortKey && onSort?.(sortKey)}
-      className={`flex items-center gap-2 text-left font-semibold transition-colors ${
+      className={`flex items-center gap-2 text-left text-[10px] uppercase tracking-[0.2em] transition-all ${
         isActive
-          ? "text-cyan-400"
-          : "text-cyan-400/70 hover:text-cyan-400"
+          ? "text-matte-white font-bold"
+          : "text-matte-silver-muted hover:text-matte-silver"
       }`}
       disabled={!sortKey}
     >
       {label}
       {isActive && sortKey && (
         <ChevronDown
-          className={`w-4 h-4 transition-transform ${
+          className={`w-3 h-3 transition-transform ${
             sortOrder === "desc" ? "rotate-0" : "rotate-180"
           }`}
         />
@@ -67,128 +67,101 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-96">
-        <div className="animate-spin">
-          <div className="w-8 h-8 border-4 border-slate-700 border-t-cyan-400 rounded-full"></div>
-        </div>
+        <div className="w-10 h-[1px] bg-matte-silver/20 animate-pulse"></div>
       </div>
     );
   }
 
   if (!devices.length) {
     return (
-      <div className="flex flex-col items-center justify-center h-96 text-slate-500">
-        <p className="text-lg font-medium">No devices found</p>
-        <p className="text-sm mt-2">Try adjusting your filters</p>
+      <div className="flex flex-col items-center justify-center h-96 border border-matte-silver-muted/10">
+        <p className="text-[10px] uppercase tracking-[0.4em] text-matte-silver-muted font-light">Zero Entities Identified</p>
       </div>
     );
   }
 
   return (
-    <div className="overflow-hidden rounded-lg border border-gray-800">
+    <div className="w-full">
       <div className="overflow-x-auto">
-        <table className="w-full">
+        <table className="w-full border-collapse">
           <thead>
-            <tr className="border-b border-gray-800 bg-black-900/40">
-              <th className="px-6 py-4 text-left">
+            <tr className="border-b border-matte-silver-muted/10 text-left">
+              <th className="px-6 py-4">
                 <SortableHeader
-                  label="Device Name"
+                  label="Identifier"
                   sortKey="device_id"
                   currentSort={sortBy}
                   sortOrder={sortOrder}
                   onSort={onSort}
                 />
               </th>
-              <th className="px-6 py-4 text-left text-cyan-400/70 font-semibold">
-                IP Address
+              <th className="px-6 py-4 text-[10px] uppercase tracking-[0.2em] text-matte-silver-muted font-medium">
+                Network Address
               </th>
-              <th className="px-6 py-4 text-left text-cyan-400/70 font-semibold">
-                OS
+              <th className="px-6 py-4 text-[10px] uppercase tracking-[0.2em] text-matte-silver-muted font-medium">
+                OS Architecture
               </th>
-              <th className="px-6 py-4 text-left">
+              <th className="px-6 py-4">
                 <SortableHeader
-                  label="Status"
+                  label="Link State"
                   sortKey="status"
                   currentSort={sortBy}
                   sortOrder={sortOrder}
                   onSort={onSort}
                 />
               </th>
-              <th className="px-6 py-4 text-left">
+              <th className="px-6 py-4">
                 <SortableHeader
-                  label="Risk Score"
+                  label="Risk Matrix"
                   sortKey="risk_score"
                   currentSort={sortBy}
                   sortOrder={sortOrder}
                   onSort={onSort}
                 />
               </th>
-              <th className="px-6 py-4 text-left text-cyan-400/70 font-semibold">
-                Total Logs
-              </th>
-              <th className="px-6 py-4 text-left text-cyan-400/70 font-semibold">
-                Last Seen
+              <th className="px-6 py-4 text-[10px] uppercase tracking-[0.2em] text-matte-silver-muted font-medium">
+                Log Telemetry
               </th>
             </tr>
           </thead>
           <tbody>
-            {devices.map((device, index) => (
+            {devices.map((device) => (
               <tr
                 key={device.device_id}
                 onClick={() => onRowClick?.(device)}
-                className={`border-b border-gray-800/50 transition-colors ${
+                className={`group border-b border-matte-silver-muted/5 transition-all duration-300 ${
                   onRowClick
-                    ? "hover:bg-gray-800/30 cursor-pointer"
+                    ? "hover:bg-matte-silver/5 cursor-pointer"
                     : ""
-                } ${index % 2 === 0 ? "bg-black-950/20" : ""}`}
+                }`}
               >
-                <td className="px-6 py-4 text-sm font-medium text-white">
+                <td className="px-6 py-6 text-sm font-light text-matte-white tracking-tight lowercase">
                   {device.device_id}
                 </td>
-                <td className="px-6 py-4 text-sm text-slate-400 font-mono">
+                <td className="px-6 py-6 text-[11px] text-matte-silver-muted font-mono tracking-wider">
                   {device.ip}
                 </td>
-                <td className="px-6 py-4 text-sm text-slate-400">
+                <td className="px-6 py-6 text-[10px] text-matte-silver-muted uppercase tracking-widest font-light">
                   {device.os}
                 </td>
-                <td className="px-6 py-4 text-sm">
-                  <div className="flex items-center gap-2">
-                    <Wifi
-                      className={`w-4 h-4 ${
-                        device.status === "online"
-                          ? "text-green-400"
-                          : "text-red-400"
-                      }`}
-                    />
-                    <span
-                      className={`px-3 py-1 rounded-full text-xs font-semibold border ${getStatusBadge(
-                        device.status
-                      )}`}
-                    >
-                      {device.status.toUpperCase()}
+                <td className="px-6 py-6 border-transparent">
+                  <div className="flex items-center gap-3">
+                    <div className={`w-1 h-1 rounded-full ${device.status === 'online' ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.4)]' : 'bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.4)]'}`} />
+                    <span className={`text-[9px] uppercase tracking-[0.2em] font-bold ${getStatusBadgeStyles(device.status)}`}>
+                      {device.status}
                     </span>
                   </div>
                 </td>
-                <td className="px-6 py-4">
-                  <div className="flex items-center gap-2">
-                    <Zap
-                      className={`w-4 h-4 ${getRiskScoreColor(
-                        device.risk_score
-                      ).split(" ")[0]}`}
-                    />
-                    <span
-                      className={`px-3 py-1 rounded-lg text-sm font-semibold ${getRiskScoreColor(
-                        device.risk_score
-                      )}`}
-                    >
+                <td className="px-6 py-6">
+                  <div className="flex items-baseline gap-1">
+                    <span className={`text-xl font-light tracking-tighter ${getRiskScoreColor(device.risk_score)}`}>
                       {device.risk_score}
                     </span>
+                    <span className="text-[9px] text-matte-silver-muted uppercase tracking-tighter opacity-50">/100</span>
                   </div>
                 </td>
-                <td className="px-6 py-4 text-sm text-cyan-400 font-medium">
+                <td className="px-6 py-6 text-sm font-light text-matte-white tracking-tight">
                   {device.log_count.toLocaleString()}
-                </td>
-                <td className="px-6 py-4 text-sm text-slate-500">
-                  {new Date(device.last_seen).toLocaleString()}
                 </td>
               </tr>
             ))}

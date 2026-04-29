@@ -6,6 +6,8 @@ Parses auditd events, correlates by PID/timestamp, applies security rules.
 """
 
 import re
+import json
+import os
 import numpy as np
 import pandas as pd
 from typing import Dict, List, Optional, Tuple, Set
@@ -62,6 +64,13 @@ class RiskScoringEngine:
         'MEDIUM': 50,
         'HIGH': 75,
         'CRITICAL': 100
+    }
+    
+    # Severity assessment weights
+    SEVERITY_WEIGHTS = {
+        'keyword': 0.40,      # Keywords like 'critical', 'attack'
+        'repetition': 0.30,   # Multiple suspicious events
+        'privilege': 0.30     # Root/Admin access
     }
     
     # Component weights
@@ -197,6 +206,48 @@ class RiskScoringEngine:
         
         # Cap at 100
         return min(total_score, 100), factors
+
+    def assess_severity(self, record: Dict, features: Dict) -> float:
+        """
+        Dynamically assess severity based on log context and features.
+        
+        Args:
+            record: Context record
+            features: Feature vector from parser
+            
+        Returns:
+            Severity score (0-1.0)
+        """
+        sev_score = 0.0
+        
+        # 1. Keyword-based severity (from log_parser's severity_multiplier or raw message)
+        if features.get('severity_multiplier', 1.0) > 1.0:
+            sev_score += self.SEVERITY_WEIGHTS['keyword'] * 0.8
+        
+        # 2. Event repetition/density
+        suspicious_count = sum([
+            features.get('failed_login', 0.0),
+            features.get('is_nmap', 0.0),
+            features.get('usb_activity', 0.0),
+            features.get('privilege_escalation', 0.0),
+            features.get('suspicious_command', 0.0),
+            features.get('data_transfer', 0.0),
+            features.get('reverse_shell', 0.0),
+            features.get('defense_evasion', 0.0),
+            features.get('obfuscation', 0.0),
+            features.get('persistence', 0.0),
+        ])
+        
+        if suspicious_count > 1:
+            # Scaled factor: 2 events = 0.5, 3+ events = 1.0
+            repetition_factor = min(1.0, (suspicious_count - 1) * 0.5)
+            sev_score += self.SEVERITY_WEIGHTS['repetition'] * repetition_factor
+            
+        # 3. Privilege levels
+        if record.get('access_level') in ['Admin', 'Super Admin'] or features.get('privilege_escalation', 0.0) == 1.0:
+            sev_score += self.SEVERITY_WEIGHTS['privilege'] * 1.0
+            
+        return min(sev_score, 1.0)
     
     def _classify_risk_level(self, risk_score: float) -> str:
         """
@@ -222,7 +273,8 @@ class RiskScoringEngine:
         anomaly_score: float,
         intent_code: int,
         intent_confidence: float,
-        record: Dict
+        record: Dict,
+        features: Optional[Dict] = None
     ) -> Tuple[float, str, List[Dict[str, float]]]:
         """
         Compute the overall risk score.
@@ -232,6 +284,7 @@ class RiskScoringEngine:
             intent_code: Predicted intent class
             intent_confidence: Intent prediction confidence
             record: Record dictionary with contextual factors
+            features: Optional feature vector for dynamic severity assessment
             
         Returns:
             Tuple of (risk_score, risk_level, contributing_factors)
@@ -240,24 +293,42 @@ class RiskScoringEngine:
         anomaly_component = self._compute_anomaly_component(anomaly_score)
         intent_component = self._compute_intent_component(intent_code, intent_confidence)
         context_component, context_factors = self._compute_context_component(record)
+        
+        # Dynamic Severity Assessment
+        severity_contribution = 0
+        severity_factor = None
+        if features:
+            severity_score = self.assess_severity(record, features)
+            severity_contribution = severity_score * 30  # Max 30 points from severity
+            if severity_score > 0.0:
+                severity_factor = {
+                    'factor': f'Dynamic Severity Assessment: {severity_score:.2f}',
+                    'score': severity_contribution
+                }
+            
         confidence_component = (1 - intent_confidence) * 20  # Uncertainty adds risk
         
         # Weighted combination
-        risk_score = (
+        base_risk = (
             self.weights['anomaly'] * anomaly_component +
             self.weights['intent'] * intent_component +
             self.weights['context'] * context_component +
             self.weights['confidence'] * confidence_component
         )
         
-        # Clamp to 0-100
-        risk_score = max(0, min(100, risk_score))
+        # Add dynamic severity and clamp to 0-100
+        risk_score = max(0, min(100, base_risk + severity_contribution))
         
-        # Add anomaly and intent to factors
+        # Add components to factors
         all_factors = [
             {'factor': 'Anomaly detection score', 'score': anomaly_component * self.weights['anomaly']},
             {'factor': f'Intent: {self._get_intent_label(intent_code)}', 'score': intent_component * self.weights['intent']}
-        ] + [{'factor': f['factor'], 'score': f['score'] * self.weights['context']} for f in context_factors]
+        ]
+        
+        if severity_factor:
+            all_factors.append(severity_factor)
+            
+        all_factors += [{'factor': f['factor'], 'score': f['score'] * self.weights['context']} for f in context_factors]
         
         risk_level = self._classify_risk_level(risk_score)
         
@@ -458,7 +529,7 @@ class RuleBasedDetectionEngine:
             'udisksd', 'upower', 'cupsd', 'colord', 'evolution'
         },
         'keywords': ['debug', 'trace', 'heartbeat', 'keepalive', 'probe', 'init']
-    },
+    }
     
     # Low risk - normal commands
     LOW_RISK_COMMANDS = {
@@ -526,11 +597,85 @@ class RuleBasedDetectionEngine:
         ('zip', ['archive_creation']),
         ('gzip', ['data_compression']),
     ]
+
+    # Default configurable scores (used unless overridden by JSON config)
+    DEFAULT_RULE_SCORES = {
+        'ignored': 5,
+        'normal_activity': 15,
+        'port_scan': 90,
+        'reverse_shell': 95,
+        'netcat_suspicious': 70,
+        'interactive_shell': 85,
+        'permission_abuse': 92,
+        'permission_change': 65,
+        'chmod_other': 40,
+        'ownership_escalation': 85,
+        'potential_exfil': 70,
+        'file_transfer': 65,
+        'ssh_keygen': 75,
+        'package_mgmt': 45,
+        'package_query': 20,
+        'service_management': 50,
+        'sudo_invocation': 50,
+        'su_invocation': 55,
+        'http_tool': 40,
+        'compression': 35,
+        'shell_construct': 40,
+        'user_command': 25,
+        'generic_permission_abuse': 85,
+        'generic_privilege_escalation': 50,
+        'generic_normal': 15,
+        'parse_error': 5,
+        'empty_execve': 5,
+        'empty_syscall': 5,
+        'parse_failed': 5,
+        'sudo_parse_error': 10,
+        'rule_engine_error': 15,
+        'detect_error': 15,
+    }
+
+    DEFAULT_LEVEL_THRESHOLDS = {
+        'high': 75,
+        'medium': 40,
+    }
     
-    def __init__(self):
+    def __init__(self, config_path: Optional[str] = None):
         """Initialize detection engine."""
         self.event_buffer: Dict[Tuple[int, str], Dict] = {}  # (pid, timestamp) -> event
         self.parser_cache: Dict[str, Dict] = {}  # Cache parsed commands
+        self.rule_scores = dict(self.DEFAULT_RULE_SCORES)
+        self.level_thresholds = dict(self.DEFAULT_LEVEL_THRESHOLDS)
+        self._load_rule_config(config_path)
+
+    def _load_rule_config(self, config_path: Optional[str]) -> None:
+        """Load optional scoring policy from JSON file."""
+        resolved_path = config_path or os.getenv(
+            'INSIGHT_RULE_CONFIG',
+            os.path.join(os.path.dirname(__file__), 'rule_config.json')
+        )
+
+        if not os.path.exists(resolved_path):
+            return
+
+        try:
+            with open(resolved_path, 'r', encoding='utf-8') as f:
+                config = json.load(f)
+
+            for key, value in config.get('scores', {}).items():
+                if isinstance(value, (int, float)):
+                    self.rule_scores[key] = float(value)
+
+            thresholds = config.get('risk_level_thresholds', {})
+            if isinstance(thresholds.get('high'), (int, float)):
+                self.level_thresholds['high'] = float(thresholds['high'])
+            if isinstance(thresholds.get('medium'), (int, float)):
+                self.level_thresholds['medium'] = float(thresholds['medium'])
+        except Exception as e:
+            print(f"[WARN] Failed to load rule config '{resolved_path}': {str(e)}")
+
+    def _score(self, key: str, fallback: float) -> float:
+        """Get score from config with fallback default."""
+        return float(self.rule_scores.get(key, fallback))
     
     def should_ignore(self, command: str, user: str, full_message: str) -> bool:
         """Check if event should be ignored."""
@@ -577,8 +722,8 @@ class RuleBasedDetectionEngine:
                 ts_part = line.split('msg=audit(')[1].split(')')[0]
                 parsed['audit_ts'] = ts_part.split(':')[0]  # unix timestamp
             
-            # Extract all key=value pairs
-            for match in re.finditer(r'([a-zA-Z_]+)=("(?:\\.|[^"\\])*"|[^\s]+)', line):
+            # Extract all key=value pairs (including a0, a1, a2, etc.)
+            for match in re.finditer(r'([a-zA-Z_][a-zA-Z0-9_]*)=("(?:\\.|[^"\\])*"|[^\s]+)', line):
                 key = match.group(1)
                 val = match.group(2)
                 if val.startswith('"') and val.endswith('"'):
@@ -589,6 +734,42 @@ class RuleBasedDetectionEngine:
             return parsed
         except Exception as e:
             return None
+    
+    def _extract_command_from_syscall(self, parsed: Dict[str, str]) -> str:
+        """Extract command name from SYSCALL record using comm= field."""
+        try:
+            # comm="chmod" or comm="/usr/bin/chmod" or comm="\\\"chmod\\\""
+            comm = parsed.get('comm', '')
+            if not comm:
+                return ""
+            
+            # Remove quotes if present
+            if comm.startswith('"') and comm.endswith('"'):
+                comm = comm[1:-1]
+            if comm.startswith('\\"') and comm.endswith('\\"'):
+                comm = comm[2:-2]
+            
+            # Get basename (in case full path is given)
+            return comm.split('/')[-1]
+        except Exception:
+            return ""
+    
+    def _extract_audit_user(self, parsed: Dict[str, str]) -> str:
+        """Extract user from AUID or UID in audit record."""
+        try:
+            # Prefer AUID (audit user ID - who actually did it)
+            # Then UID (effective user), then fallback to 'unknown'
+            if 'AUID' in parsed:
+                return parsed.get('AUID', 'unknown')
+            if 'auid' in parsed:
+                return str(parsed.get('auid', 'unknown'))
+            if 'UID' in parsed:
+                return parsed.get('UID', 'unknown')
+            if 'uid' in parsed:
+                return str(parsed.get('uid', 'unknown'))
+            return 'unknown'
+        except Exception:
+            return 'unknown'
     
     def extract_command_from_execve(self, parsed: Dict[str, str]) -> Tuple[str, List[str]]:
         """Extract command and arguments from EXECVE record."""
@@ -621,93 +802,97 @@ class RuleBasedDetectionEngine:
         Returns:
             (event_type, risk_score, explanations)
         """
-        cmd_lower = event.command.lower()
-        full_cmd_lower = event.full_command.lower()
-        args_str = ' '.join(event.args).lower()
-        
-        # STEP 1: Check if should ignore (noise processes)
-        if self.should_ignore(event.command, event.user, full_cmd_lower):
-            return 'ignored', 5, ['System/noise process - ignored']
-        
-        # STEP 2: Check LOW risk commands - normal user activities
-        if cmd_lower in self.LOW_RISK_COMMANDS:
-            return 'normal_activity', 15, [f'Normal command: {event.command}']
-        
-        # STEP 3: Check HIGH risk commands with dangerous patterns
-        # Check for port scanners
-        if cmd_lower in ['nmap', 'masscan']:
-            return f'{cmd_lower}_scan', 90, [f'⚠ HIGH RISK: Active port scanner detected: {event.command}', f'User: {event.user}']
-        
-        # Check for reverse shells / interactive shells
-        if cmd_lower in ['nc', 'netcat']:
-            if any(x in args_str for x in ['-l', '-e', '-c', '|', '/bin/bash', '/bin/sh']):
-                return 'reverse_shell', 95, [f'⚠ CRITICAL: Reverse shell detected', f'Command: {full_cmd_lower}', f'User: {event.user}']
-            else:
-                return 'netcat_suspicious', 70, [f'⚠ MEDIUM: netcat usage detected', f'Command: {full_cmd_lower}']
-        
-        if cmd_lower in ['bash', 'sh']:
-            if '-i' in event.args or 'i' in ''.join(event.args):
-                return 'interactive_shell', 85, [f'⚠ HIGH RISK: Interactive shell requested', f'Command: {full_cmd_lower}']
-        
-        # Check for permission abuse (chmod 777, etc)
-        if cmd_lower == 'chmod':
-            if '777' in args_str or '666' in args_str:
-                return 'permission_abuse', 92, [f'⚠ CRITICAL: Dangerous permission change (777/666)', f'Command: {full_cmd_lower}', f'User: {event.user}']
-            elif any(x in args_str for x in ['444', '644']):
-                return 'permission_change', 65, [f'⚠ MEDIUM: Permission modification', f'Command: {full_cmd_lower}']
-            else:
-                return 'chmod_other', 40, [f'Permission change: {full_cmd_lower}']
-        
-        # Check for ownership abuse
-        if cmd_lower == 'chown':
-            if 'root:' in args_str or ':root' in args_str:
-                return 'ownership_escalation', 85, [f'⚠ HIGH RISK: Ownership change to root', f'Command: {full_cmd_lower}']
-        
-        # Check for data exfiltration tools
-        if cmd_lower == 'wget' or cmd_lower == 'curl':
-            if any(x in full_cmd_lower for x in ['http://', 'https://', 'ftp://']):
-                return 'potential_exfil', 70, [f'⚠ Data transfer tool: {event.command}', f'Command: {full_cmd_lower}']
-        
-        if cmd_lower in ['scp', 'sftp']:
-            return 'file_transfer', 65, [f'⚠ File transfer via {event.command}', f'User: {event.user}']
-        
-        # Check for backdoor tools
-        if cmd_lower == 'ssh-keygen':
-            return 'ssh_keygen', 75, [f'⚠ SSH key generation: {event.command}', f'User: {event.user}']
-        
-        # STEP 4: Check MEDIUM risk commands
-        if cmd_lower in self.MEDIUM_RISK_COMMANDS:
-            if cmd_lower in ['apt-get', 'apt', 'yum', 'dnf', 'pacman']:
-                if 'install' in args_str or 'remove' in args_str or 'update' in args_str:
-                    return 'package_mgmt', 45, [f'Package management via {event.command}', f'User: {event.user}']
+        try:
+            cmd_lower = event.command.lower()
+            full_cmd_lower = event.full_command.lower()
+            args_str = ' '.join(event.args).lower()
+            
+            # STEP 1: Check if should ignore (noise processes)
+            if self.should_ignore(event.command, event.user, full_cmd_lower):
+                return 'ignored', self._score('ignored', 5), ['System/noise process - ignored']
+            
+            # STEP 2: Check LOW risk commands - normal user activities
+            if cmd_lower in self.LOW_RISK_COMMANDS:
+                return 'normal_activity', self._score('normal_activity', 15), [f'Normal command: {event.command}']
+            
+            # STEP 3: Check HIGH risk commands with dangerous patterns
+            # Check for port scanners
+            if cmd_lower in ['nmap', 'masscan']:
+                return f'{cmd_lower}_scan', self._score('port_scan', 90), [f'⚠ HIGH RISK: Active port scanner detected: {event.command}', f'User: {event.user}']
+            
+            # Check for reverse shells / interactive shells
+            if cmd_lower in ['nc', 'netcat']:
+                if any(x in args_str for x in ['-l', '-e', '-c', '|', '/bin/bash', '/bin/sh']):
+                    return 'reverse_shell', self._score('reverse_shell', 95), [f'⚠ CRITICAL: Reverse shell detected', f'Command: {full_cmd_lower}', f'User: {event.user}']
                 else:
-                    return 'package_query', 20, [f'Normal package operation']
+                    return 'netcat_suspicious', self._score('netcat_suspicious', 70), [f'⚠ MEDIUM: netcat usage detected', f'Command: {full_cmd_lower}']
             
-            if cmd_lower in ['systemctl', 'service']:
-                if any(x in args_str for x in ['start', 'stop', 'restart', 'enable', 'disable']):
-                    return 'service_management', 50, [f'Service management: {event.command}', f'User: {event.user}']
+            if cmd_lower in ['bash', 'sh']:
+                if '-i' in event.args or 'i' in ''.join(event.args):
+                    return 'interactive_shell', self._score('interactive_shell', 85), [f'⚠ HIGH RISK: Interactive shell requested', f'Command: {full_cmd_lower}']
             
-            if cmd_lower == 'sudo':
-                # Already handled in detect() but just in case
-                return 'sudo_invocation', 50, [f'Sudo usage: {event.command}', f'User: {event.user}']
+            # Check for permission abuse (chmod 777, etc)
+            if cmd_lower == 'chmod':
+                if '777' in args_str or '666' in args_str:
+                    return 'permission_abuse', self._score('permission_abuse', 92), [f'⚠ CRITICAL: Dangerous permission change (777/666)', f'Command: {full_cmd_lower}', f'User: {event.user}']
+                elif any(x in args_str for x in ['444', '644']):
+                    return 'permission_change', self._score('permission_change', 65), [f'⚠ MEDIUM: Permission modification', f'Command: {full_cmd_lower}']
+                else:
+                    return 'chmod_other', self._score('chmod_other', 40), [f'Permission change: {full_cmd_lower}']
             
-            if cmd_lower == 'su':
-                return 'su_invocation', 55, [f'User switch: {event.command}', f'User: {event.user}']
+            # Check for ownership abuse
+            if cmd_lower == 'chown':
+                if 'root:' in args_str or ':root' in args_str:
+                    return 'ownership_escalation', self._score('ownership_escalation', 85), [f'⚠ HIGH RISK: Ownership change to root', f'Command: {full_cmd_lower}']
             
-            if cmd_lower in ['curl', 'wget']:
-                return 'http_tool', 40, [f'HTTP utility: {event.command}']
+            # Check for data exfiltration tools
+            if cmd_lower == 'wget' or cmd_lower == 'curl':
+                if any(x in full_cmd_lower for x in ['http://', 'https://', 'ftp://']):
+                    return 'potential_exfil', self._score('potential_exfil', 70), [f'⚠ Data transfer tool: {event.command}', f'Command: {full_cmd_lower}']
             
-            if cmd_lower in ['tar', 'zip', 'gzip']:
-                return 'compression', 35, [f'Compression tool: {event.command}']
+            if cmd_lower in ['scp', 'sftp']:
+                return 'file_transfer', self._score('file_transfer', 65), [f'⚠ File transfer via {event.command}', f'User: {event.user}']
+            
+            # Check for backdoor tools
+            if cmd_lower == 'ssh-keygen':
+                return 'ssh_keygen', self._score('ssh_keygen', 75), [f'⚠ SSH key generation: {event.command}', f'User: {event.user}']
+            
+            # STEP 4: Check MEDIUM risk commands
+            if cmd_lower in self.MEDIUM_RISK_COMMANDS:
+                if cmd_lower in ['apt-get', 'apt', 'yum', 'dnf', 'pacman']:
+                    if any(x in args_str for x in ['install', 'remove', 'update']):
+                        return 'package_mgmt', self._score('package_mgmt', 45), [f'Package management via {event.command}', f'User: {event.user}']
+                    else:
+                        return 'package_query', self._score('package_query', 20), [f'Normal package operation']
+                
+                if cmd_lower in ['systemctl', 'service']:
+                    if any(x in args_str for x in ['start', 'stop', 'restart', 'enable', 'disable']):
+                        return 'service_management', self._score('service_management', 50), [f'Service management: {event.command}', f'User: {event.user}']
+                
+                if cmd_lower == 'sudo':
+                    return 'sudo_invocation', self._score('sudo_invocation', 50), [f'Sudo usage: {event.command}', f'User: {event.user}']
+                
+                if cmd_lower == 'su':
+                    return 'su_invocation', self._score('su_invocation', 55), [f'User switch: {event.command}', f'User: {event.user}']
+                
+                if cmd_lower in ['curl', 'wget']:
+                    return 'http_tool', self._score('http_tool', 40), [f'HTTP utility: {event.command}']
+                
+                if cmd_lower in ['tar', 'zip', 'gzip']:
+                    return 'compression', self._score('compression', 35), [f'Compression tool: {event.command}']
+            
+            # STEP 5: Default behavior - unknown command
+            if any(x in full_cmd_lower for x in ['|', '&&', ';', '`', '$(']):
+                return 'shell_construct', self._score('shell_construct', 40), [f'Shell construct detected: {event.command}']
+            
+            # Unknown command - LOW priority
+            return 'user_command', self._score('user_command', 25), [f'Unknown user command: {event.command}']
         
-        # STEP 5: Default behavior - unknown command
-        # If we got here, it's an unknown command
-        # Check for suspicious patterns
-        if any(x in full_cmd_lower for x in ['|', '&&', ';', '`', '$(']):
-            return 'shell_construct', 40, [f'Shell construct detected: {event.command}']
-        
-        # Unknown command - LOW priority
-        return 'user_command', 25, [f'Unknown user command: {event.command}']
+        except Exception as e:
+            import traceback
+            print(f"[ERROR] Exception in apply_detection_rules: {str(e)}")
+            print(traceback.format_exc())
+            raise  # Re-raise to let caller handle it
     
     def detect(self, log_entry: Dict[str, any]) -> Dict[str, any]:
         """
@@ -716,114 +901,157 @@ class RuleBasedDetectionEngine:
         INPUT: Raw log from log_collector_agent or API
         OUTPUT: Structured detection with rule_based scoring
         """
-        message = log_entry.get('message', '')
-        source = log_entry.get('source', '')
-        logfile = log_entry.get('logfile', '')
-        
-        # Parse command from various log types
-        event = None
-        
-        # Handle auditd format: "type=EXECVE ... a0="command" a1=arg"
-        if 'type=' in message and 'msg=audit(' in message:
-            parsed = self.parse_auditd_line(message)
-            if parsed and parsed.get('type') == 'EXECVE':
-                command, args = self.extract_command_from_execve(parsed)
-                if not command:
-                    return {'risk_score': 0, 'risk_level': 'Low', 'event_type': 'unknown'}
+        try:
+            message = log_entry.get('message', '')
+            source = log_entry.get('source', '')
+            logfile = log_entry.get('logfile', '')
+            
+            # Parse command from various log types
+            event = None
+            
+            # Handle auditd format: "type=EXECVE ... a0="command" a1=arg" or "type=SYSCALL ... comm="command""
+            if 'type=' in message and 'msg=audit(' in message:
+                parsed = self.parse_auditd_line(message)
+                if not parsed:
+                    return {'risk_score': self._score('parse_error', 5), 'risk_level': 'Low', 'event_type': 'parse_error'}
                 
-                event = AuditEvent(
-                    command=command,
-                    args=args,
-                    user=log_entry.get('user', 'unknown'),
-                    pid=int(parsed.get('pid', 0)),
-                    timestamp=parsed.get('audit_ts', ''),
-                    raw_log=message
-                )
+                record_type = parsed.get('type', '')
+                
+                # EXECVE record - has full argc/argv info
+                if record_type == 'EXECVE':
+                    command, args = self.extract_command_from_execve(parsed)
+                    if not command:
+                        return {'risk_score': self._score('empty_execve', 5), 'risk_level': 'Low', 'event_type': 'empty_execve'}
+                    
+                    # Extract user from AUID or UID
+                    user = self._extract_audit_user(parsed)
+                    
+                    event = AuditEvent(
+                        command=command,
+                        args=args,
+                        user=user,
+                        uid=int(parsed.get('uid', 0)),
+                        pid=int(parsed.get('pid', 0)),
+                        timestamp=parsed.get('audit_ts', ''),
+                        raw_log=message
+                    )
+                
+                # SYSCALL record - has comm field with command name
+                elif record_type == 'SYSCALL':
+                    # Extract command from comm="/usr/bin/chmod" or comm="chmod"
+                    command = self._extract_command_from_syscall(parsed)
+                    if not command:
+                        return {'risk_score': self._score('empty_syscall', 5), 'risk_level': 'Low', 'event_type': 'empty_syscall'}
+                    
+                    # Extract user from AUID or UID
+                    user = self._extract_audit_user(parsed)
+                    
+                    event = AuditEvent(
+                        command=command,
+                        args=[],  # SYSCALL doesn't have full args, will be in related EXECVE
+                        user=user,
+                        uid=int(parsed.get('uid', 0)),
+                        pid=int(parsed.get('pid', 0)),
+                        timestamp=parsed.get('audit_ts', ''),
+                        raw_log=message
+                    )
+                
+                # PATH and other record types - skip (would be in SYSCALL/EXECVE)
+                else:
+                    return {'risk_score': self._score('parse_error', 5), 'risk_level': 'Low', 'event_type': f'auditd_{record_type.lower()}'}
+            
+            # Handle sudo logs: "Mar 24 11:12:20 bb sudo[28810]: bb : ... COMMAND=/usr/bin/apt-get install python3-pip"
+            elif 'sudo' in message.lower() and 'COMMAND=' in message:
+                try:
+                    # Extract user: look for pattern "sudo[PID]: USER :" 
+                    # Example: "sudo[28810]:       bb : TTY=..."
+                    user = 'unknown'
+                    if 'sudo[' in message:
+                        after_sudo = message.split('sudo[')[1]  # Get everything after "sudo["
+                        after_pid_colon = after_sudo.split(':')[1] if ':' in after_sudo else ''  # Get after first colon
+                        user_match = after_pid_colon.strip().split()[0] if after_pid_colon.strip() else 'unknown'
+                        if user_match and user_match not in ['', 'TTY=', 'PWD=', 'USER=', 'COMMAND=']:
+                            user = user_match
+                        # Fallback: check for USER= field
+                        if 'USER=' in message:
+                            user_part = message.split('USER=')[1].split()[0]
+                            if user_part and user_part != user:
+                                user = user_part  # Who ran the command (elevated to)
+                    
+                    # Extract command and arguments
+                    cmd_part = message.split('COMMAND=')[1].strip()
+                    full_cmd_tokens = cmd_part.split()
+                    command = full_cmd_tokens[0].split('/')[-1]  # basename
+                    args = full_cmd_tokens[1:] if len(full_cmd_tokens) > 1 else []
+                    
+                    # Extract PID for event tracking
+                    pid_match = re.search(r'sudo\[(\d+)\]', message)
+                    pid = pid_match.group(1) if pid_match else '0'
+                    
+                    event = AuditEvent(
+                        command=command,
+                        args=args,
+                        user=user,
+                        pid=int(pid),
+                        timestamp=log_entry.get('timestamp', ''),
+                        raw_log=message
+                    )
+                except Exception as e:
+                    return {'risk_score': self._score('sudo_parse_error', 10), 'risk_level': 'Low', 'event_type': 'sudo_parse_error', 'error': str(e)[:50]}
             else:
-                # Auditd non-EXECVE record (SYSCALL, PATH, etc) - skip
-                return {'risk_score': 5, 'risk_level': 'Low', 'event_type': 'auditd_generic'}
-        
-        # Handle sudo logs: "Mar 24 11:12:20 bb sudo[28810]: bb : ... COMMAND=/usr/bin/apt-get install python3-pip"
-        elif 'sudo' in message.lower() and 'COMMAND=' in message:
+                # Generic message - apply light detection
+                msg_lower = message.lower()
+                if any(x in msg_lower for x in ['chmod', '777']):
+                    return {
+                        'risk_score': self._score('generic_permission_abuse', 85),
+                        'risk_level': 'High',
+                        'event_type': 'permission_abuse', 
+                        'message': message
+                    }
+                elif 'sudo' in msg_lower:
+                    return {
+                        'risk_score': self._score('generic_privilege_escalation', 50),
+                        'risk_level': 'Medium',
+                        'event_type': 'privilege_escalation',
+                        'message': message
+                    }
+                else:
+                    return {'risk_score': self._score('generic_normal', 15), 'risk_level': 'Low', 'event_type': 'normal'}
+            
+            # Ensure event was created before applying rules
+            if not event:
+                return {'risk_score': self._score('parse_failed', 5), 'risk_level': 'Low', 'event_type': 'parse_failed'}
+            
+            # Apply rules
             try:
-                # Extract user: look for pattern "sudo[PID]: USER :" 
-                # Example: "sudo[28810]:       bb : TTY=..."
-                user = 'unknown'
-                if 'sudo[' in message:
-                    after_sudo = message.split('sudo[')[1]  # Get everything after "sudo["
-                    after_pid_colon = after_sudo.split(':')[1] if ':' in after_sudo else ''  # Get after first colon
-                    user_match = after_pid_colon.strip().split()[0] if after_pid_colon.strip() else 'unknown'
-                    if user_match and user_match not in ['', 'TTY=', 'PWD=', 'USER=', 'COMMAND=']:
-                        user = user_match
-                    # Fallback: check for USER= field
-                    if 'USER=' in message:
-                        user_part = message.split('USER=')[1].split()[0]
-                        if user_part and user_part != user:
-                            user = user_part  # Who ran the command (elevated to)
-                
-                # Extract command and arguments
-                cmd_part = message.split('COMMAND=')[1].strip()
-                full_cmd_tokens = cmd_part.split()
-                command = full_cmd_tokens[0].split('/')[-1]  # basename
-                args = full_cmd_tokens[1:] if len(full_cmd_tokens) > 1 else []
-                
-                # Extract PID for event tracking
-                pid_match = re.search(r'sudo\[(\d+)\]', message)
-                pid = pid_match.group(1) if pid_match else '0'
-                
-                event = AuditEvent(
-                    command=command,
-                    args=args,
-                    user=user,
-                    pid=int(pid),
-                    timestamp=log_entry.get('timestamp', ''),
-                    raw_log=message
-                )
+                event_type, risk_score, explanations = self.apply_detection_rules(event)
             except Exception as e:
-                return {'risk_score': 10, 'risk_level': 'Low', 'event_type': 'parse_error'}
-        else:
-            # Generic message - apply light detection
-            msg_lower = message.lower()
-            if any(x in msg_lower for x in ['chmod', '777']):
-                return {
-                    'risk_score': 85,
-                    'risk_level': 'High',
-                    'event_type': 'permission_abuse', 
-                    'message': message
-                }
-            elif 'sudo' in msg_lower:
-                return {
-                    'risk_score': 50,
-                    'risk_level': 'Medium',
-                    'event_type': 'privilege_escalation',
-                    'message': message
-                }
+                import traceback
+                print(f"[ERROR] apply_detection_rules failed on '{event.command}': {str(e)}")
+                print(traceback.format_exc())
+                return {'risk_score': self._score('rule_engine_error', 15), 'risk_level': 'Low', 'event_type': 'rule_engine_error', 'error': str(e)[:50]}
+            
+            # Map score to level
+            if risk_score >= self.level_thresholds['high']:
+                risk_level = 'High'
+            elif risk_score >= self.level_thresholds['medium']:
+                risk_level = 'Medium'
             else:
-                return {'risk_score': 15, 'risk_level': 'Low', 'event_type': 'normal'}
-        
-        # Ensure event was created before applying rules
-        if not event:
-            return {'risk_score': 5, 'risk_level': 'Low', 'event_type': 'parse_failed'}
-        
-        # Apply rules
-        event_type, risk_score, explanations = self.apply_detection_rules(event)
-        
-        # Map score to level
-        if risk_score >= 75:
-            risk_level = 'High'
-        elif risk_score >= 40:
-            risk_level = 'Medium'
-        else:
-            risk_level = 'Low'
-        
-        return {
-            'event_type': event_type,
-            'command': event.command,
-            'args': ' '.join(event.args) if event.args else '',
-            'user': event.user,
-            'risk_score': float(risk_score),
-            'risk_level': risk_level,
-            'explanations': explanations,
-            'source': 'auditd_rule_detection',
-            'timestamp': event.timestamp or datetime.now().isoformat()
-        }
+                risk_level = 'Low'
+            
+            return {
+                'event_type': event_type,
+                'command': event.command,
+                'args': ' '.join(event.args) if event.args else '',
+                'user': event.user,
+                'risk_score': float(risk_score),
+                'risk_level': risk_level,
+                'explanations': explanations,
+                'source': 'auditd_rule_detection',
+                'timestamp': event.timestamp or datetime.now().isoformat()
+            }
+        except Exception as e:
+            import traceback
+            print(f"[ERROR] detect() failed: {str(e)}")
+            print(traceback.format_exc())
+            return {'risk_score': self._score('detect_error', 15), 'risk_level': 'Low', 'event_type': 'detect_error', 'error': str(e)[:50]}

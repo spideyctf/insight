@@ -7,14 +7,15 @@ export default {
   theme: {
     extend: {
       colors: {
-        // Dark backgrounds
-        black: {
-          950: "#0a0a0a",
-          900: "#0d1117",
-          800: "#161b22",
-          700: "#21262d",
+        // Matte Black and Silver Premium Theme
+        matte: {
+          black: "#111111",      // Deep matte black
+          dark: "#1a1a1a",       // Slightly lighter for cards/elevated surfaces
+          silver: "#b0b0b0",     // Subdued silver
+          "silver-muted": "#666666", // Low-contrast silver for borders
+          white: "#f5f5f5",      // Off-white for text
         },
-        // Cybersecurity neon colors
+        // Cybersecurity neon colors (subdued for premium feel)
         neon: {
           green: "#00ff41",
           cyan: "#00d9ff",

@@ -43,11 +43,36 @@ class InSightAPI {
   }
 
   /**
+   * Get filtered alerts (HIGH/CRITICAL logs)
+   */
+  async getAlerts(limit: number = 100, severity?: string, includeExplanation: boolean = true) {
+    try {
+      const params = { limit, severity, include_explanation: includeExplanation };
+      const response = await this.client.get<ApiResponse<LogEntry[]>>("/api/alerts", { params });
+      return response.data;
+    } catch (error) {
+      throw this.handleError(error);
+    }
+  }
+
+  /**
    * Get comprehensive dashboard statistics
    */
   async getDashboardStats() {
     try {
       const response = await this.client.get<ApiResponse<DashboardStats>>("/api/dashboard/stats");
+      return response.data;
+    } catch (error) {
+      throw this.handleError(error);
+    }
+  }
+
+  /**
+   * Post logs to be explained by the AI Agent
+   */
+  async explainLogs(logs: string[]) {
+    try {
+      const response = await this.client.post("/api/explain-logs", { logs });
       return response.data;
     } catch (error) {
       throw this.handleError(error);

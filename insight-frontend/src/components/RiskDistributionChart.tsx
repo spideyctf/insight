@@ -3,7 +3,6 @@ import {
   PieChart,
   Pie,
   Cell,
-  Legend,
   Tooltip,
   ResponsiveContainer,
   TooltipProps,
@@ -16,10 +15,10 @@ interface RiskDistributionChartProps {
 }
 
 const COLORS = {
-  CRITICAL: "#ff1744",
-  HIGH: "#ff6b35",
-  MEDIUM: "#ffff00",
-  LOW: "#00ff41",
+  CRITICAL: "#ef4444", 
+  HIGH: "#f97316",     
+  MEDIUM: "#f59e0b",   
+  LOW: "#10b981",      
 };
 
 const CustomTooltip = (props: TooltipProps<number, string>) => {
@@ -30,10 +29,13 @@ const CustomTooltip = (props: TooltipProps<number, string>) => {
   const data = props.payload[0].payload as RiskDistribution;
 
   return (
-    <div className="bg-black-800 border border-cyan-500/50 rounded-lg p-3 shadow-lg shadow-cyan-500/30">
-      <p className="text-sm font-semibold text-cyan-400">{data.level}</p>
-      <p className="text-sm text-emerald-400">
-        {data.count} logs ({data.percentage.toFixed(1)}%)
+    <div className="bg-matte-dark border border-matte-silver-muted/30 p-4 shadow-2xl">
+      <p className="text-[10px] text-matte-silver-muted uppercase tracking-[0.2em] mb-1">{data.level} SEGMENT</p>
+      <p className="text-sm font-light text-matte-white tracking-tight">
+        {data.count} <span className="text-[10px] text-matte-silver-muted uppercase ml-1">Observations</span>
+      </p>
+      <p className="text-[10px] text-matte-silver-muted uppercase tracking-tighter mt-1">
+        {data.percentage.toFixed(1)}% OF TOTAL POPULATION
       </p>
     </div>
   );
@@ -54,59 +56,49 @@ export const RiskDistributionChart: React.FC<RiskDistributionChartProps> = ({
   if (isLoading) {
     return (
       <div className="h-80 flex items-center justify-center">
-        <div className="animate-spin">
-          <div className="w-8 h-8 border-4 border-slate-700 border-t-cyan-400 rounded-full"></div>
-        </div>
+        <div className="w-10 h-[1px] bg-matte-silver/30 animate-pulse"></div>
       </div>
     );
   }
 
   if (!chartData.length) {
     return (
-      <div className="h-80 flex items-center justify-center text-slate-500">
-        No data available
+      <div className="h-80 flex items-center justify-center text-[10px] uppercase tracking-[0.3em] font-light text-matte-silver-muted">
+        Zero Intelligence Data
       </div>
     );
   }
 
   return (
-    <div className="w-full h-80">
+    <div className="w-full h-80 relative">
       <ResponsiveContainer width="100%" height={"100%"}>
-        <PieChart margin={{ top: 10, right: 10, bottom: 40, left: 10 }}>
+        <PieChart>
           <Pie
             data={chartData}
             cx="50%"
-            cy="45%"
-            labelLine={false}
-            outerRadius={90}
-            fill="#8884d8"
+            cy="50%"
+            innerRadius={65}
+            outerRadius={95}
+            stroke="none"
             dataKey="value"
-            paddingAngle={2}
+            paddingAngle={3}
           >
             {chartData.map((entry, index) => (
-              <Cell key={`cell-${index}`} fill={entry.fill} />
+              <Cell key={`cell-${index}`} fill={entry.fill} className="opacity-80 hover:opacity-100 transition-opacity duration-300" />
             ))}
           </Pie>
-          <Tooltip content={<CustomTooltip />} />
-          <Legend
-            verticalAlign="bottom"
-            height={36}
-            wrapperStyle={{
-              color: "#94a3b8",
-              paddingTop: "20px",
-            }}
-            formatter={(value, entry) => {
-              const payload = entry.payload as any;
-              const percentage = payload.percentage || 0;
-              return (
-                <span style={{ fontSize: "13px", fontWeight: 500 }}>
-                  {value} - {percentage.toFixed(1)}%
-                </span>
-              );
-            }}
-          />
+          <Tooltip content={<CustomTooltip />} cursor={{ fill: 'transparent' }} />
         </PieChart>
       </ResponsiveContainer>
+      
+      <div className="absolute bottom-[-10px] left-0 right-0 flex justify-center gap-6">
+        {chartData.map((item) => (
+          <div key={item.level} className="flex items-center gap-2">
+            <div className="w-1.5 h-1.5" style={{ backgroundColor: item.fill }} />
+            <span className="text-[9px] uppercase tracking-[0.2em] font-medium text-matte-silver-muted">{item.level}</span>
+          </div>
+        ))}
+      </div>
     </div>
   );
 };

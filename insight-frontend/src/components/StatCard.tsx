@@ -14,19 +14,19 @@ export interface StatCardProps {
 }
 
 const statusColors = {
-  critical: "bg-gradient-to-br from-red-500/15 to-red-600/5 border-red-500/40 text-red-400 shadow-lg shadow-red-500/40",
-  high: "bg-gradient-to-br from-orange-500/15 to-orange-600/5 border-orange-500/40 text-orange-400 shadow-lg shadow-orange-500/40",
-  medium: "bg-gradient-to-br from-amber-500/15 to-amber-600/5 border-amber-500/40 text-amber-400 shadow-lg shadow-amber-500/40",
-  low: "bg-gradient-to-br from-emerald-500/15 to-emerald-600/5 border-emerald-500/40 text-emerald-400 shadow-lg shadow-emerald-500/40",
-  normal: "bg-gradient-to-br from-cyan-500/15 to-cyan-600/5 border-cyan-500/40 text-cyan-400 shadow-lg shadow-cyan-500/40",
+  critical: "bg-matte-dark border-matte-silver-muted/30 text-red-500",
+  high: "bg-matte-dark border-matte-silver-muted/30 text-orange-500",
+  medium: "bg-matte-dark border-matte-silver-muted/30 text-amber-500",
+  low: "bg-matte-dark border-matte-silver-muted/30 text-emerald-500",
+  normal: "bg-matte-dark border-matte-silver-muted/30 text-matte-white",
 };
 
 const statusIconBg = {
-  critical: "bg-gradient-to-br from-red-500/30 to-red-500/10 shadow-lg shadow-red-500/40",
-  high: "bg-gradient-to-br from-orange-500/30 to-orange-500/10 shadow-lg shadow-orange-500/40",
-  medium: "bg-gradient-to-br from-amber-500/30 to-amber-500/10 shadow-lg shadow-amber-500/40",
-  low: "bg-gradient-to-br from-emerald-500/30 to-emerald-500/10 shadow-lg shadow-emerald-500/40",
-  normal: "bg-gradient-to-br from-cyan-500/30 to-cyan-500/10 shadow-lg shadow-cyan-500/40",
+  critical: "text-red-500 bg-red-500/5 border border-red-500/20",
+  high: "text-orange-500 bg-orange-500/5 border border-orange-500/20",
+  medium: "text-amber-500 bg-amber-500/5 border border-amber-500/20",
+  low: "text-emerald-500 bg-emerald-500/5 border border-emerald-500/20",
+  normal: "text-matte-silver bg-matte-silver/5 border border-matte-silver/20",
 };
 
 export const StatCard: React.FC<StatCardProps> = ({
@@ -40,35 +40,30 @@ export const StatCard: React.FC<StatCardProps> = ({
   return (
     <div
       onClick={onClick}
-      className={`relative p-6 rounded-xl border backdrop-blur-md overflow-hidden group transition-all duration-300 min-h-[180px] flex flex-col justify-between ${
+      className={`relative p-8 border transition-all duration-500 min-h-[160px] flex flex-col justify-between ${
         statusColors[status]
       } ${
         onClick
-          ? "cursor-pointer hover:scale-105 hover:shadow-2xl hover:border-opacity-100"
-          : "hover:border-opacity-70"
+          ? "cursor-pointer hover:border-matte-silver/50"
+          : "hover:border-matte-silver-muted/50"
       }`}
     >
-      {/* Animated gradient background on hover */}
-      {onClick && (
-        <div className="absolute inset-0 bg-gradient-to-br from-white/5 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 pointer-events-none" />
-      )}
-
       <div className="relative z-10">
-        <div className="flex items-start justify-between mb-4">
+        <div className="flex items-start justify-between mb-6">
           <div>
-            <p className="text-xs font-semibold text-cyan-300/80 mb-2 uppercase tracking-wider">{title}</p>
-            <h3 className="text-3xl font-bold text-white">{value}</h3>
+            <p className="text-[10px] font-medium text-matte-silver-muted mb-3 uppercase tracking-[0.4em]">{title}</p>
+            <h3 className="text-4xl font-light tracking-tight text-white">{value}</h3>
           </div>
-          <div className={`p-3 rounded-xl ${statusIconBg[status]} transition-all duration-300 group-hover:scale-110 group-hover:shadow-xl`}>
-            {icon}
+          <div className={`p-2.5 rounded-none ${statusIconBg[status]} transition-all duration-500 shadow-[0_0_15px_rgba(0,0,0,0.3)]`}>
+            {React.cloneElement(icon as React.ReactElement, { className: "w-4 h-4" })}
           </div>
         </div>
 
         {trend && (
-          <div className="flex items-center gap-2 pt-3 border-t border-white/10">
+          <div className="flex items-center gap-3 pt-5 mt-auto border-t border-matte-silver-muted/10 opacity-60 hover:opacity-100 transition-opacity">
             <div
-              className={`flex items-center gap-1 text-xs font-semibold ${
-                trend.isPositive ? "text-red-400" : "text-emerald-400"
+              className={`flex items-center gap-1.5 text-[10px] font-medium tracking-widest uppercase ${
+                trend.isPositive ? "text-red-500/80" : "text-emerald-500/80"
               }`}
             >
               {trend.isPositive ? (
@@ -78,10 +73,12 @@ export const StatCard: React.FC<StatCardProps> = ({
               )}
               {Math.abs(trend.percentage)}%
             </div>
-            <span className="text-xs text-slate-500">from last 24h</span>
+            <span className="text-[9px] text-matte-silver-muted/50 uppercase tracking-[0.1em]">Metric Delta</span>
           </div>
         )}
       </div>
+      {/* Premium accent line */}
+      <div className={`absolute top-0 right-0 w-[2px] h-0 group-hover:h-full transition-all duration-700 bg-matte-silver/30`} />
     </div>
   );
 };

@@ -9,6 +9,7 @@ import {
   X,
   ChevronRight,
 } from "lucide-react";
+import { motion } from "framer-motion";
 
 interface NavItem {
   id: string;
@@ -71,60 +72,60 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentPage, onPageChange }) =
 
       {/* Sidebar */}
       <aside
-        className={`fixed left-0 top-0 h-full bg-black-900 border-r border-gray-800 transition-all duration-300 z-40 ${
+        className={`fixed left-0 top-0 h-full bg-matte-black border-r border-matte-silver-muted/30 transition-all duration-300 z-40 ${
           isOpen ? "w-64" : "w-20"
         } lg:w-64`}
       >
         {/* Logo */}
-        <div className="h-16 px-6 flex items-center border-b border-gray-800">
-          <div className={`flex items-center gap-2 ${!isOpen && "lg:gap-0"}`}>
-            <div className="w-8 h-8 bg-gradient-to-br from-cyan-400 to-purple-500 rounded-lg flex items-center justify-center shadow-lg shadow-cyan-500/50">
-              <span className="text-black font-bold text-sm">XAI</span>
+        <div className="h-20 px-6 flex items-center border-b border-matte-silver-muted/20">
+          <div className={`flex items-center gap-3 ${!isOpen && "lg:gap-0"}`}>
+            <div className="w-9 h-9 border border-matte-silver rounded flex items-center justify-center bg-matte-dark">
+              <span className="text-matte-silver font-medium text-xs tracking-tighter">XAI</span>
             </div>
-            <span className={`font-bold text-cyan-400 hidden lg:inline ${!isOpen && "lg:hidden"}`}>
+            <span className={`font-medium text-matte-white tracking-widest uppercase text-sm hidden lg:inline ${!isOpen && "lg:hidden"}`}>
               InSight
             </span>
           </div>
         </div>
 
         {/* Navigation */}
-        <nav className="mt-6 space-y-2 px-3">
+        <nav className="mt-8 space-y-1.5 px-4">
           {navItems.map((item) => (
             <button
               key={item.id}
               onClick={() => onPageChange(item.id)}
-              className={`w-full flex items-center gap-3 px-4 py-3 rounded-lg transition-all duration-200 group relative ${
+              className={`w-full flex items-center gap-3 px-4 py-3.5 rounded transition-all duration-300 group relative overflow-hidden ${
                 currentPage === item.id
-                  ? "bg-cyan-500/20 text-cyan-400 border border-cyan-500/50 shadow-lg shadow-cyan-500/30"
-                  : "text-slate-400 hover:bg-black-700 hover:text-cyan-300"
+                  ? "text-matte-white"
+                  : "text-matte-silver-muted hover:text-matte-silver"
               }`}
               title={!isOpen ? item.label : undefined}
             >
-              <span className="flex-shrink-0">{item.icon}</span>
-              <span className={`flex-1 text-sm font-medium text-left ${!isOpen && "lg:hidden"}`}>
-                {item.label}
-              </span>
-              {item.badge && (
-                <span
-                  className={`flex-shrink-0 bg-red-500/80 text-white text-xs font-bold px-2 py-1 rounded-full ${
-                    !isOpen && "lg:hidden"
-                  }`}
-                >
-                  {item.badge}
+              {currentPage === item.id && (
+                <motion.div
+                  layoutId="activeNav"
+                  className="absolute inset-0 bg-matte-dark border-l-2 border-matte-silver -z-10"
+                  transition={{ type: "spring", stiffness: 300, damping: 30 }}
+                />
+              )}
+              <div className={`relative z-10 flex items-center gap-3 transition-transform duration-300 ${currentPage === item.id ? "translate-x-1" : ""}`}>
+                {item.icon}
+                <span className={`font-medium text-[13px] tracking-wide ${!isOpen ? "invisible lg:visible" : ""}`}>
+                  {item.label}
                 </span>
-              )}
-              {currentPage === item.id && !isOpen && (
-                <ChevronRight className="absolute right-0 w-4 h-4 text-cyan-400" />
-              )}
+              </div>
             </button>
           ))}
         </nav>
 
         {/* Footer */}
-        <div className={`absolute bottom-0 left-0 right-0 p-4 border-t border-gray-800 bg-black-900 ${!isOpen && "lg:hidden"}`}>
-          <div className={`text-xs text-cyan-400/70 ${!isOpen && "lg:hidden"}`}>
-            <p>InSight XAI v1.0</p>
-            <p className="mt-1">Insider Threat Detection</p>
+        <div className={`absolute bottom-0 left-0 right-0 p-6 border-t border-matte-silver-muted/10 bg-matte-black ${!isOpen && "lg:hidden"}`}>
+          <div className="space-y-2">
+            <div className="flex items-center gap-2">
+              <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.5)]" />
+              <p className="text-[10px] text-matte-silver uppercase tracking-[0.2em] font-light">Engine Active</p>
+            </div>
+            <p className="text-[9px] text-matte-silver-muted uppercase tracking-[0.1em]">InSight XAI v1.0.4</p>
           </div>
         </div>
       </aside>

@@ -52,13 +52,7 @@ class RealtimePipeline:
     
     def analyze_log(self, log: Dict[str, Any]) -> Dict[str, Any]:
         """
-        Analyze a single log end-to-end.
-        
-        Args:
-            log: Raw log dict from agent
-            
-        Returns:
-            Analysis result with risk score, intent, severity, and explanations
+        Analyze a single log with enhanced terminal code logic.
         """
         try:
             # Step 1: Parse log to features
@@ -69,38 +63,51 @@ class RealtimePipeline:
             intent_model: Optional[IntentClassifier] = self.intent_classifier
             
             # Step 3: Run models if available
-            anomaly_score = 0.3  # Default moderate score
+            anomaly_score = 0.1
             anomaly_label = 'normal'
             intent_code = 0
-            intent_label = 'Normal'
-            intent_confidence = 0.7
+            intent_confidence = 0.0
+            
+            # --- Enhanced Heuristic Logic for Malicious Code ---
+            if features.get('reverse_shell', 0) == 1.0:
+                intent_code = 4
+                intent_confidence = 0.95
+            elif features.get('defense_evasion', 0) == 1.0:
+                intent_code = 6
+                intent_confidence = 0.90
+            elif features.get('persistence', 0) == 1.0:
+                intent_code = 7
+                intent_confidence = 0.85
+            elif features.get('privilege_escalation', 0) == 1.0 and features.get('suspicious_command', 0) == 1.0:
+                intent_code = 5
+                intent_confidence = 0.88
+            
+            # Use ML if no heuristic hit
+            if intent_code == 0:
+                if intent_model is not None:
+                    feature_vector = self._prepare_feature_vector(features, intent_model.features)
+                    intent_code = int(intent_model.predict(feature_vector)[0])
+                    try:
+                        intent_proba = intent_model.predict_proba(feature_vector)
+                        intent_confidence = float(np.max(intent_proba[0]))
+                    except:
+                        intent_confidence = 0.7
+                else:
+                    intent_confidence = 0.5
             
             if anomaly_model is not None:
-                # Prepare feature vector for anomaly model
-                feature_vector = self._prepare_feature_vector(
-                    features, anomaly_model.features
-                )
+                feature_vector = self._prepare_feature_vector(features, anomaly_model.features)
                 anomaly_label = anomaly_model.predict(feature_vector)[0]
                 try:
                     anomaly_proba = anomaly_model.predict_proba(feature_vector)
-                    anomaly_score = float(anomaly_proba[0][1])  # Score for anomaly class
+                    anomaly_score = float(anomaly_proba[0][1])
                 except:
-                    # Fallback: use anomaly_label to infer score
                     anomaly_score = 0.8 if anomaly_label == -1 else 0.2
-            
-            if intent_model is not None:
-                # Prepare feature vector for intent model
-                feature_vector = self._prepare_feature_vector(
-                    features, intent_model.features
-                )
-                intent_code = intent_model.predict(feature_vector)[0]
-                try:
-                    intent_proba = intent_model.predict_proba(feature_vector)
-                    intent_confidence = float(np.max(intent_proba[0]))
-                except:
-                    intent_confidence = 0.7
+            elif intent_code >= 4:
+                anomaly_score = 0.9
+                anomaly_label = -1
                 
-                intent_label = self._get_intent_label(intent_code)
+            intent_label = self._get_intent_label(intent_code)
             
             # Step 4: Compute risk score
             context_record = {
@@ -115,7 +122,8 @@ class RealtimePipeline:
                 anomaly_score=anomaly_score,
                 intent_code=intent_code,
                 intent_confidence=intent_confidence,
-                record=context_record
+                record=context_record,
+                features=features
             )
             
             # Step 5: Generate explanations
@@ -195,12 +203,16 @@ class RealtimePipeline:
         return pd.DataFrame([feature_dict])
     
     def _get_intent_label(self, intent_code: int) -> str:
-        """Get human-readable intent label."""
+        """Get human-readable intent label with enhanced terminal threat support."""
         labels = {
             0: 'Normal',
             1: 'Careless',
-            2: 'Suspicious',
-            3: 'Malicious'
+            2: 'Suspicious Execution',
+            3: 'Malicious Activity',
+            4: 'Reverse Shell Attempt',
+            5: 'Privilege Escalation',
+            6: 'Defense Evasion',
+            7: 'Persistence Mechanism'
         }
         return labels.get(int(intent_code), 'Unknown')
     

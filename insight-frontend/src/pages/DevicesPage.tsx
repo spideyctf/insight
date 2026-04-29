@@ -192,189 +192,156 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({
       onFilterChange={handleFilterChange}
       notificationCount={criticalCount}
     >
-      <div className="space-y-6">
+      <div className="space-y-12">
         {/* Page Header */}
         <div>
-          <h1 className="text-4xl font-bold text-white mb-2">Devices</h1>
-          <p className="text-slate-400">
-            Monitor all {devices.length.toLocaleString()} connected endpoints
+          <h1 className="text-5xl font-light tracking-tighter text-matte-white lowercase">Entities</h1>
+          <p className="text-[10px] uppercase tracking-[0.4em] text-matte-silver-muted mt-4 font-mono">
+            Indexing {devices.length.toLocaleString()} Active Nodes
           </p>
         </div>
 
         {/* Stats Row */}
-        <div className="grid grid-cols-4 gap-4">
-          <div className="bg-black-800/40 border border-gray-800 rounded-lg p-4">
-            <p className="text-xs uppercase tracking-wider text-cyan-400/70 mb-2">
-              Total Devices
+        <div className="grid grid-cols-4 gap-px bg-matte-silver-muted/5 border border-matte-silver-muted/5">
+          <div className="bg-matte-black p-6">
+            <p className="text-[9px] uppercase tracking-[0.3em] text-matte-silver-muted mb-3 font-semibold">
+              Registry Total
             </p>
-            <p className="text-2xl font-bold text-white">
+            <p className="text-3xl font-light text-matte-white tracking-tighter">
               {devices.length.toLocaleString()}
             </p>
           </div>
-          <div className="bg-black-800/40 border border-gray-800 rounded-lg p-4">
-            <p className="text-xs uppercase tracking-wider text-green-400/70 mb-2 flex items-center gap-2">
-              <Wifi className="w-3 h-3" /> Online
+          <div className="bg-matte-black p-6">
+            <p className="text-[9px] uppercase tracking-[0.3em] text-emerald-500/70 mb-3 font-semibold flex items-center gap-2">
+              <Wifi className="w-3 h-3" /> Link Active
             </p>
-            <p className="text-2xl font-bold text-green-400">
+            <p className="text-3xl font-light text-emerald-500 tracking-tighter">
               {onlineCount.toLocaleString()}
             </p>
           </div>
-          <div className="bg-black-800/40 border border-gray-800 rounded-lg p-4">
-            <p className="text-xs uppercase tracking-wider text-red-400/70 mb-2 flex items-center gap-2">
-              <Wifi className="w-3 h-3" /> Offline
+          <div className="bg-matte-black p-6">
+            <p className="text-[9px] uppercase tracking-[0.3em] text-red-500/70 mb-3 font-semibold flex items-center gap-2">
+              <Wifi className="w-3 h-3" /> Link Dead
             </p>
-            <p className="text-2xl font-bold text-red-400">
+            <p className="text-3xl font-light text-red-500 tracking-tighter">
               {offlineCount.toLocaleString()}
             </p>
           </div>
-          <div className="bg-black-800/40 border border-gray-800 rounded-lg p-4">
-            <p className="text-xs uppercase tracking-wider text-orange-400/70 mb-2 flex items-center gap-2">
-              <AlertTriangle className="w-3 h-3" /> At Risk
+          <div className="bg-matte-black p-6">
+            <p className="text-[9px] uppercase tracking-[0.3em] text-orange-500/70 mb-3 font-semibold flex items-center gap-2">
+              <AlertTriangle className="w-3 h-3" /> Compromised
             </p>
-            <p className="text-2xl font-bold text-orange-400">
+            <p className="text-3xl font-light text-orange-500 tracking-tighter">
               {(criticalCount + highRiskCount).toLocaleString()}
             </p>
           </div>
         </div>
 
         {/* Search & Quick Filters */}
-        <div className="space-y-4">
+        <div className="space-y-6">
           {/* Search Bar */}
-          <div className="relative">
-            <Search className="absolute left-4 top-1/2 transform -translate-y-1/2 w-5 h-5 text-slate-400" />
+          <div className="relative group">
+            <Search className="absolute left-6 top-1/2 transform -translate-y-1/2 w-4 h-4 text-matte-silver-muted group-focus-within:text-matte-silver transition-colors" />
             <input
               type="text"
-              placeholder="Search by device name, IP address, or OS..."
+              placeholder="Query identifier, address, or architecture..."
               value={searchText}
               onChange={(e) => {
                 setSearchText(e.target.value);
                 setCurrentPage_(1);
               }}
-              className="w-full pl-12 pr-4 py-3 bg-slate-800/50 border border-slate-700 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 focus:border-cyan-500/50"
+              className="w-full pl-14 pr-6 py-5 bg-matte-black border border-matte-silver-muted/10 text-matte-white placeholder-matte-silver-muted/40 focus:outline-none focus:border-matte-silver/30 transition-all text-sm font-light tracking-wide uppercase"
             />
           </div>
 
-          {/* Status Filter */}
-          <div className="flex flex-wrap gap-2">
-            <span className="text-sm text-slate-400 self-center">
-              Status:
-            </span>
-            {["online", "offline"].map((status) => (
+          <div className="flex flex-col md:flex-row justify-between gap-6">
+            <div className="flex flex-wrap items-center gap-6">
+              {/* Status Filter */}
+              <div className="flex items-center gap-3">
+                <span className="text-[9px] uppercase tracking-[0.2em] text-matte-silver-muted font-bold">
+                  State:
+                </span>
+                <div className="flex gap-px bg-matte-silver-muted/10 border border-matte-silver-muted/10">
+                  {["online", "offline"].map((status) => (
+                    <button
+                      key={status}
+                      onClick={() => toggleStatus(status)}
+                      className={`px-4 py-2 text-[10px] uppercase tracking-widest transition-all ${
+                        selectedStatuses.includes(status)
+                          ? status === "online"
+                            ? "bg-emerald-500/10 text-emerald-500"
+                            : "bg-red-500/10 text-red-500"
+                          : "bg-matte-black text-matte-silver-muted hover:text-matte-silver"
+                      }`}
+                    >
+                      {status}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Risk Level Filter */}
+              <div className="flex items-center gap-3">
+                <span className="text-[9px] uppercase tracking-[0.2em] text-matte-silver-muted font-bold">
+                  Vector:
+                </span>
+                <div className="flex gap-px bg-matte-silver-muted/10 border border-matte-silver-muted/10">
+                  {["low", "medium", "high", "critical"].map((level) => {
+                    const colors = {
+                      low: "text-emerald-500 bg-emerald-500/5",
+                      medium: "text-amber-500 bg-amber-500/5",
+                      high: "text-orange-500 bg-orange-500/5",
+                      critical: "text-red-500 bg-red-500/5",
+                    };
+
+                    return (
+                      <button
+                        key={level}
+                        onClick={() => toggleRiskLevel(level)}
+                        className={`px-4 py-2 text-[10px] uppercase tracking-widest transition-all ${
+                          selectedRiskLevels.includes(level)
+                            ? colors[level as keyof typeof colors]
+                            : "bg-matte-black text-matte-silver-muted hover:text-matte-silver"
+                        }`}
+                      >
+                        {level}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Clear Filters */}
+            {(searchText ||
+              selectedStatuses.length < 2 ||
+              selectedRiskLevels.length < 4) && (
               <button
-                key={status}
-                onClick={() => toggleStatus(status)}
-                className={`px-3 py-1.5 rounded text-sm font-medium transition-all ${
-                  selectedStatuses.includes(status)
-                    ? status === "online"
-                      ? "bg-green-500/30 text-green-400 border border-green-500/50"
-                      : "bg-red-500/30 text-red-400 border border-red-500/50"
-                    : "bg-slate-800/30 text-slate-400 border border-slate-700 hover:border-slate-600"
-                }`}
+                onClick={clearFilters}
+                className="text-[9px] uppercase tracking-[0.3em] text-matte-silver-muted hover:text-matte-white transition-all underline underline-offset-8 decoration-matte-silver-muted/20"
               >
-                {status.toUpperCase()}
+                Reset Parameters
               </button>
-            ))}
+            )}
           </div>
-
-          {/* Risk Level Filter */}
-          <div className="flex flex-wrap gap-2">
-            <span className="text-sm text-slate-400 self-center">
-              Risk Level:
-            </span>
-            {["low", "medium", "high", "critical"].map((level) => {
-              const colors = {
-                low: "bg-green-500/30 text-green-400 border-green-500/50",
-                medium:
-                  "bg-yellow-500/30 text-yellow-400 border-yellow-500/50",
-                high: "bg-orange-500/30 text-orange-400 border-orange-500/50",
-                critical: "bg-red-500/30 text-red-400 border-red-500/50",
-              };
-
-              return (
-                <button
-                  key={level}
-                  onClick={() => toggleRiskLevel(level)}
-                  className={`px-3 py-1.5 rounded text-sm font-medium transition-all border ${
-                    selectedRiskLevels.includes(level)
-                      ? colors[level as keyof typeof colors]
-                      : "bg-slate-800/30 text-slate-400 border-slate-700 hover:border-slate-600"
-                  }`}
-                >
-                  {level.toUpperCase()}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Clear Filters */}
-          {(searchText ||
-            selectedStatuses.length < 2 ||
-            selectedRiskLevels.length < 4) && (
-            <button
-              onClick={clearFilters}
-              className="text-sm text-cyan-400 hover:text-cyan-300 transition-colors"
-            >
-              Clear all filters
-            </button>
-          )}
         </div>
 
         {/* Results Summary */}
-        <div className="text-sm text-slate-400">
-          Showing {paginatedDevices.length} of {sortedDevices.length} device
-          {sortedDevices.length !== 1 ? "s" : ""}
-          {filteredDevices.length !== devices.length &&
-            ` (filtered from ${devices.length} total)`}
+        <div className="text-[10px] uppercase tracking-[0.2em] text-matte-silver-muted font-mono bg-matte-silver-muted/5 py-2 px-4 inline-block">
+          MATCH_COUNT: {sortedDevices.length} / PAGE_SIZE: {paginatedDevices.length}
         </div>
 
         {/* Devices Table */}
-        <DeviceTable
-          devices={paginatedDevices}
-          isLoading={loading}
-          onRowClick={setSelectedDevice}
-          sortBy={sortBy}
-          sortOrder={sortOrder}
-          onSort={handleSort}
-        />
-
-        {/* Pagination */}
-        {totalPages > 1 && (
-          <div className="flex items-center justify-center gap-2">
-            <button
-              onClick={() =>
-                setCurrentPage_(Math.max(1, currentPage_ - 1))
-              }
-              disabled={currentPage_ === 1}
-              className="px-3 py-1.5 rounded border border-gray-800 text-slate-400 hover:text-white hover:border-gray-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-            >
-              Previous
-            </button>
-            {Array.from({ length: totalPages }, (_, i) => i + 1).map(
-              (page) => (
-                <button
-                  key={page}
-                  onClick={() => setCurrentPage_(page)}
-                  className={`px-3 py-1.5 rounded border transition-colors ${
-                    currentPage_ === page
-                      ? "border-cyan-500/50 bg-cyan-500/20 text-cyan-400"
-                      : "border-gray-800 text-slate-400 hover:text-white hover:border-gray-700"
-                  }`}
-                >
-                  {page}
-                </button>
-              )
-            )}
-            <button
-              onClick={() =>
-                setCurrentPage_(Math.min(totalPages, currentPage_ + 1))
-              }
-              disabled={currentPage_ === totalPages}
-              className="px-3 py-1.5 rounded border border-gray-800 text-slate-400 hover:text-white hover:border-gray-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-            >
-              Next
-            </button>
-          </div>
-        )}
+        <div className="border border-matte-silver-muted/10">
+          <DeviceTable
+            devices={paginatedDevices}
+            isLoading={loading}
+            onRowClick={setSelectedDevice}
+            sortBy={sortBy}
+            sortOrder={sortOrder}
+            onSort={handleSort}
+          />
+        </div>
 
         {/* Device Details Modal */}
         <DeviceDetailsModal

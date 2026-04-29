@@ -6,9 +6,9 @@ Provides endpoints for risk queries, user analysis, and system management.
 
 from fastapi import FastAPI, HTTPException, Query, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, AsyncGenerator
 from datetime import datetime
 import uvicorn
 import asyncio
@@ -24,6 +24,9 @@ from insight.pipeline.realtime import get_realtime_pipeline
 
 # Import production SOC log filter
 from scripts.log_filter_soc import SOCLogFilter, detect_brute_force_attack, detect_privilege_escalation_chain
+
+# Import Log Explainer Agent
+from insight.features.log_explainer import explainer_agent
 
 # Pydantic models for request/response
 class UserActivityInput(BaseModel):
@@ -182,6 +185,16 @@ class LogFileInfoResponse(BaseModel):
     total_devices: int
     devices: Dict[str, Dict[str, Any]]  # device_id -> file info
     timestamp: str
+
+
+class LogExplanationRequest(BaseModel):
+    """Request model for bulk log explanation."""
+    logs: List[str]
+
+
+class LogExplanationResponse(BaseModel):
+    """Response model for log explanation."""
+    explanations: List[Dict[str, str]]  # list of {raw: ..., simple: ...}
 
 
 # Create FastAPI app
@@ -1179,6 +1192,57 @@ async def get_risk_distribution():
 # Remote Log Collection Endpoints
 # ============================================================
 
+def sync_severity_to_risk_level(log_dict: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Ensure top-level severity field matches the analysis risk_level.
+    
+    This prevents inconsistencies where severity might be MEDIUM but 
+    analysis.risk_level is High, and ensures all logs display correctly in the frontend.
+    
+    Mapping:
+    - Critical (95-100) → CRITICAL
+    - High (75-94) → HIGH
+    - Medium (40-74) → MEDIUM
+    - Low (0-39) → LOW
+    
+    Args:
+        log_dict: Log entry with analysis results
+        
+    Returns:
+        Updated log_dict with synchronized severity
+    """
+    analysis = log_dict.get('analysis', {})
+    risk_level = analysis.get('risk_level', 'Low')
+    risk_score = analysis.get('risk_score', 0)
+    
+    # Map risk_level to severity (uppercase for consistency)
+    severity_map = {
+        'Critical': 'CRITICAL',
+        'High': 'HIGH',
+        'Medium': 'MEDIUM',
+        'Low': 'LOW',
+    }
+    
+    # Convert risk_level to severity, with fallback based on risk_score
+    severity = severity_map.get(risk_level)
+    
+    if not severity:
+        # Fallback to score-based mapping if risk_level isn't in map
+        if risk_score >= 95:
+            severity = 'CRITICAL'
+        elif risk_score >= 75:
+            severity = 'HIGH'
+        elif risk_score >= 40:
+            severity = 'MEDIUM'
+        else:
+            severity = 'LOW'
+    
+    # Update log with synchronized severity
+    log_dict['severity'] = severity
+    
+    return log_dict
+
+
 async def _process_logs_background(
     logs_data: List[Dict[str, Any]], 
     device_id: str, 
@@ -1267,7 +1331,7 @@ async def _process_logs_background(
                 
                 analysis_count += 1
                 
-                # Enrich log with analysis
+                # Enrich log with analysis and sync severity to risk_level
                 enriched_log = {
                     **log_dict,
                     'device_id': device_id,
@@ -1276,11 +1340,13 @@ async def _process_logs_background(
                     'ingested_at': datetime.now().isoformat(),
                     'analysis': analysis_result
                 }
+                # Ensure top-level severity matches analysis risk_level
+                enriched_log = sync_severity_to_risk_level(enriched_log)
                 logs_to_store.append(enriched_log)
                 
             except Exception as e:
                 print(f"[WARN] Error analyzing log from {device_id}: {str(e)}")
-                # Store with error annotation
+                # Store with error annotation and sync severity to risk_level
                 enriched_log = {
                     **log_dict,
                     'device_id': device_id,
@@ -1294,6 +1360,8 @@ async def _process_logs_background(
                         'intent_label': 'Unknown',
                     }
                 }
+                # Ensure top-level severity matches analysis risk_level even in error case
+                enriched_log = sync_severity_to_risk_level(enriched_log)
                 logs_to_store.append(enriched_log)
         
         # Add attack alerts to stored logs if detected
@@ -1310,7 +1378,7 @@ async def _process_logs_background(
                     'severity': attack['severity'],
                     'analysis': {
                         'risk_score': 90.0,
-                        'risk_level': 'CRITICAL',
+                        'risk_level': 'Critical',
                         'intent_label': f"{attack['attack_type']}",
                         'intent_confidence': 0.95,
                         'anomaly_score': 0.95,
@@ -1319,6 +1387,8 @@ async def _process_logs_background(
                         'timestamp': datetime.now().isoformat(),
                     }
                 }
+                # Ensure attack log severity synced to risk_level
+                attack_log = sync_severity_to_risk_level(attack_log)
                 logs_to_store.append(attack_log)
         
         # Queue logs for batched writing
@@ -1424,6 +1494,20 @@ async def ingest_remote_logs(request: RemoteLogIngestRequest, background_tasks: 
         )
 
 
+@app.post("/api/explain-logs", response_model=LogExplanationResponse, tags=["AI Agents"])
+async def explain_logs(request: LogExplanationRequest):
+    """
+    Agent endpoint: Translates multiple technical logs into human-friendly explanations.
+    """
+    explanations = []
+    for log in request.logs:
+        explanations.append({
+            "raw": log,
+            "simple": explainer_agent.explain(log)
+        })
+    return {"explanations": explanations}
+
+
 @app.get("/api/logs", tags=["Logs"])
 async def get_logs(
     device_id: str = Query(None),
@@ -1457,8 +1541,9 @@ async def get_logs(
         all_logs = device_logs
     else:
         # Get all device logs
-        for dev_id, logs in state.device_logs.items():
-            all_logs.extend(logs)
+        # Sort keys to ensure consistent order if needed, but not critical
+        for dev_id in sorted(state.device_logs.keys()):
+            all_logs.extend(state.device_logs[dev_id])
     
     # Apply filters
     filtered_logs = all_logs
@@ -1490,6 +1575,49 @@ async def get_logs(
                 "returned": len(filtered_logs),
                 "limit": limit
             }
+        }
+    )
+
+
+@app.get("/api/alerts", tags=["Logs"])
+async def get_alerts(
+    limit: int = Query(default=100, ge=1, le=1000),
+    severity: str = Query(None),
+    include_explanation: bool = Query(False)
+):
+    """
+    Query high-severity logs (alerts) for the Alerts page.
+    """
+    state = get_model_state()
+    all_logs = []
+    for logs in state.device_logs.values():
+        all_logs.extend(logs)
+        
+    # Filter for alerts (HIGH or CRITICAL)
+    alerts = [
+        log for log in all_logs 
+        if log.get('severity') in ['HIGH', 'CRITICAL']
+    ]
+    
+    if severity:
+        alerts = [log for log in alerts if log.get('severity') == severity]
+        
+    # Sort by timestamp (newest first)
+    alerts.sort(key=lambda x: x.get('timestamp', ''), reverse=True)
+    subset = alerts[:limit]
+
+    # Add AI explanations if requested (server-side for better performance)
+    if include_explanation and subset:
+        for alert in subset:
+            if 'simple_explanation' not in alert:
+                alert['simple_explanation'] = explainer_agent.explain(alert.get('message', ''))
+    
+    return JSONResponse(
+        status_code=200,
+        content={
+            "data": subset,
+            "success": True,
+            "message": f"Retrieved {len(subset)} alerts"
         }
     )
 
@@ -1582,6 +1710,115 @@ async def clear_logs(device_id: str = Query(None)):
             'status': 'success',
             'message': 'Cleared all logs'
         }
+
+
+@app.get("/api/logs/stream", tags=["Logs"])
+async def stream_logs(
+    device_id: str = Query(None),
+    source: str = Query(None),
+    severity: str = Query(None),
+    since_timestamp: str = Query(None)
+):
+    """
+    Stream logs in real-time using Server-Sent Events (SSE).
+    
+    Args:
+        device_id: Filter by device ID
+        source: Filter by log source
+        severity: Filter by severity level
+        since_timestamp: Only get logs after this ISO timestamp
+        
+    Returns:
+        Server-Sent Events stream with real-time logs
+    """
+    
+    async def event_generator() -> AsyncGenerator[str, None]:
+        """Generate SSE events with new logs."""
+        state = get_model_state()
+        seen_logs = set()  # Track sent logs to avoid duplicates
+        since_time = None
+        
+        if since_timestamp:
+            try:
+                since_time = datetime.fromisoformat(since_timestamp.replace('Z', '+00:00'))
+            except:
+                pass
+        
+        # Send initial batch of logs
+        all_logs = []
+        if device_id:
+            all_logs = state.device_logs.get(device_id, [])
+        else:
+            for dev_id, logs in state.device_logs.items():
+                all_logs.extend(logs)
+        
+        # Apply filters
+        if source:
+            all_logs = [log for log in all_logs if log.get('source') == source]
+        if severity:
+            all_logs = [log for log in all_logs if log.get('severity') == severity]
+        if since_time:
+            all_logs = [
+                log for log in all_logs 
+                if datetime.fromisoformat(log.get('timestamp', '').replace('Z', '+00:00')) > since_time
+            ]
+        
+        # Sort by timestamp (newest first)
+        all_logs.sort(key=lambda x: x.get('timestamp', ''), reverse=True)
+        
+        # Send initial batch
+        for log in all_logs[:100]:  # Send max 100 initial logs
+            log_key = (log.get('device_id'), log.get('timestamp'), log.get('message'))
+            seen_logs.add(log_key)
+            yield f"data: {json.dumps(log)}\n\n"
+        
+        yield f"data: {json.dumps({'type': 'connected', 'message': 'Streaming logs...'})}\n\n"
+        
+        # Stream new logs as they arrive
+        check_interval = 0.5  # Check every 500ms
+        error_count = 0
+        max_errors = 10
+        
+        try:
+            while error_count < max_errors:
+                await asyncio.sleep(check_interval)
+                
+                # Get current logs
+                current_logs = []
+                if device_id:
+                    current_logs = state.device_logs.get(device_id, [])
+                else:
+                    for dev_id, logs in state.device_logs.items():
+                        current_logs.extend(logs)
+                
+                # Apply filters
+                if source:
+                    current_logs = [log for log in current_logs if log.get('source') == source]
+                if severity:
+                    current_logs = [log for log in current_logs if log.get('severity') == severity]
+                if since_time:
+                    current_logs = [
+                        log for log in current_logs 
+                        if datetime.fromisoformat(log.get('timestamp', '').replace('Z', '+00:00')) > since_time
+                    ]
+                
+                # Send new logs
+                for log in current_logs:
+                    log_key = (log.get('device_id'), log.get('timestamp'), log.get('message'))
+                    if log_key not in seen_logs:
+                        seen_logs.add(log_key)
+                        try:
+                            yield f"data: {json.dumps(log)}\n\n"
+                        except Exception as e:
+                            error_count += 1
+                            break
+                
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
+    
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 
 @app.delete("/cache/clear", tags=["System"])

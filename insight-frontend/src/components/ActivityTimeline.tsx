@@ -1,12 +1,11 @@
 import React, { useMemo } from "react";
 import {
-  LineChart,
-  Line,
+  AreaChart,
+  Area,
   XAxis,
   YAxis,
   CartesianGrid,
   Tooltip,
-  Legend,
   ResponsiveContainer,
   TooltipProps,
 } from "recharts";
@@ -25,14 +24,15 @@ const CustomTooltip = (props: TooltipProps<number, string>) => {
   const dataPoint = props.payload[0]?.payload as ActivityTimepoint;
 
   return (
-    <div className="bg-black-800 border border-cyan-500/50 rounded-lg p-3 shadow-lg shadow-cyan-500/30">
-      <p className="text-xs text-cyan-400 mb-2">
-        {new Date(dataPoint.timestamp).toLocaleString()}
+    <div className="bg-matte-dark border border-matte-silver-muted/30 p-4 shadow-2xl">
+      <p className="text-[10px] text-matte-silver-muted uppercase tracking-[0.2em] mb-3">
+        {new Date(dataPoint.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
       </p>
       {props.payload.map((entry, index) => (
-        <p key={index} style={{ color: entry.color }} className="text-sm font-medium">
-          {entry.name}: {entry.value}
-        </p>
+        <div key={index} className="flex items-baseline gap-3">
+          <span className="text-xl font-light text-matte-white tracking-tight">{entry.value}</span>
+          <span className="text-[9px] uppercase tracking-widest text-matte-silver-muted">Events Detected</span>
+        </div>
       ))}
     </div>
   );
@@ -52,74 +52,54 @@ export const ActivityTimeline: React.FC<ActivityTimelineProps> = ({ data, isLoad
   if (isLoading) {
     return (
       <div className="h-80 flex items-center justify-center">
-        <div className="animate-spin">
-          <div className="w-8 h-8 border-4 border-slate-700 border-t-cyan-400 rounded-full"></div>
-        </div>
+        <div className="w-12 h-[1px] bg-matte-silver/20 animate-pulse"></div>
       </div>
     );
   }
 
   if (!formattedData.length) {
     return (
-      <div className="h-80 flex items-center justify-center text-slate-500">
-        No data available
+      <div className="h-80 flex items-center justify-center text-[10px] uppercase tracking-[0.3em] font-light text-matte-silver-muted">
+        No Temporal Data
       </div>
     );
   }
 
   return (
-    <ResponsiveContainer width="100%" height={320}>
-      <LineChart data={formattedData} margin={{ top: 5, right: 30, left: 0, bottom: 5 }}>
-        <CartesianGrid strokeDasharray="3 3" stroke="#444c56" />
-        <XAxis
-          dataKey="time"
-          stroke="#444c56"
-          style={{ fontSize: "12px" }}
-          tick={{ fill: "#00d9ff" }}
-        />
-        <YAxis
-          stroke="#444c56"
-          style={{ fontSize: "12px" }}
-          tick={{ fill: "#00d9ff" }}
-        />
-        <Tooltip content={<CustomTooltip />} />
-        <Legend
-          wrapperStyle={{ paddingTop: "20px" }}
-          iconType="line"
-          formatter={(value) => (
-            <span style={{ fontSize: "12px", fontWeight: 500, color: "#00d9ff" }}>
-              {value}
-            </span>
-          )}
-        />
-        <Line
-          type="monotone"
-          dataKey="logs"
-          stroke="#00d9ff"
-          strokeWidth={2}
-          dot={false}
-          isAnimationActive={false}
-          name="Total Logs"
-        />
-        <Line
-          type="monotone"
-          dataKey="alerts"
-          stroke="#ff6b35"
-          strokeWidth={2}
-          dot={false}
-          isAnimationActive={false}
-          name="Alerts"
-        />
-        <Line
-          type="monotone"
-          dataKey="anomalies"
-          stroke="#ff1744"
-          strokeWidth={2}
-          dot={false}
-          isAnimationActive={false}
-          name="Anomalies"
-        />
-      </LineChart>
-    </ResponsiveContainer>
+    <div className="w-full h-[320px] pt-4">
+      <ResponsiveContainer width="100%" height="100%">
+        <AreaChart data={formattedData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+          <defs>
+            <linearGradient id="colorLogs" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="5%" stopColor="#b0b0b0" stopOpacity={0.1}/>
+              <stop offset="95%" stopColor="#b0b0b0" stopOpacity={0}/>
+            </linearGradient>
+          </defs>
+          <CartesianGrid vertical={false} stroke="#b0b0b0" strokeOpacity={0.05} />
+          <XAxis
+            dataKey="time"
+            axisLine={false}
+            tickLine={false}
+            tick={{ fill: "#b0b0b0", opacity: 0.4, fontSize: 9 }}
+            interval="preserveStartEnd"
+          />
+          <YAxis
+            axisLine={false}
+            tickLine={false}
+            tick={{ fill: "#b0b0b0", opacity: 0.4, fontSize: 9 }}
+          />
+          <Tooltip content={<CustomTooltip />} cursor={{ stroke: '#b0b0b0', strokeWidth: 1, strokeOpacity: 0.2 }} />
+          <Area
+            type="monotone"
+            dataKey="logs"
+            stroke="#b0b0b0"
+            strokeWidth={1.5}
+            fillOpacity={1}
+            fill="url(#colorLogs)"
+            animationDuration={1500}
+          />
+        </AreaChart>
+      </ResponsiveContainer>
+    </div>
   );
 };
