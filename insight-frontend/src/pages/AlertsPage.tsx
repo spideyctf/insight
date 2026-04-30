@@ -32,7 +32,7 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({
 }) => {
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [loading, setLoading] = useState(true);
-  const [selectedSeverities, setSelectedSeverities] = useState<string[]>(["CRITICAL", "HIGH", "MEDIUM"]);
+  const [selectedSeverities, setSelectedSeverities] = useState<string[]>(["CRITICAL", "HIGH"]);
   const [searchText, setSearchText] = useState("");
   const [expandedId, setExpandedId] = useState<number | null>(null);
 
@@ -145,7 +145,7 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({
           <div className="flex items-center gap-4">
             <span className="text-[9px] uppercase tracking-[0.2em] text-matte-silver-muted font-bold">Protocol_Filter:</span>
             <div className="flex gap-px bg-matte-silver-muted/10 border border-matte-silver-muted/10">
-              {["CRITICAL", "HIGH", "MEDIUM", "LOW"].map((s) => (
+              {["CRITICAL", "HIGH"].map((s) => (
                 <button
                   key={s}
                   onClick={() => {

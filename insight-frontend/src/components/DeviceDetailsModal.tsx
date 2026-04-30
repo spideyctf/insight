@@ -112,6 +112,53 @@ export const DeviceDetailsModal: React.FC<DeviceDetailsModalProps> = ({
             </div>
           </div>
 
+          {/* XAI Stats Section */}
+          {device.xai_details && (
+            <div className="space-y-6">
+              <div className="flex items-center gap-4">
+                <div className="h-px flex-1 bg-matte-silver-muted/10"></div>
+                <h3 className="text-[10px] uppercase tracking-[0.5em] text-matte-silver-muted font-bold">Explainable AI Insights</h3>
+                <div className="h-px flex-1 bg-matte-silver-muted/10"></div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div className="bg-matte-silver/5 p-5 border border-matte-silver-muted/5">
+                  <p className="text-[9px] uppercase tracking-[0.2em] text-matte-silver-muted mb-2">Intent Classification</p>
+                  <p className="text-lg font-light tracking-tight text-white mb-1">{device.xai_details.intent_label}</p>
+                  <div className="w-full bg-matte-black h-1 mt-2">
+                    <div 
+                      className="bg-emerald-500 h-full transition-all duration-1000" 
+                      style={{ width: `${(device.xai_details.intent_confidence || 0) * 100}%` }}
+                    ></div>
+                  </div>
+                  <p className="text-[8px] text-matte-silver-muted/60 mt-1">CONFIDENCE: {Math.round((device.xai_details.intent_confidence || 0) * 100)}%</p>
+                </div>
+
+                <div className="bg-matte-silver/5 p-5 border border-matte-silver-muted/5">
+                  <p className="text-[9px] uppercase tracking-[0.2em] text-matte-silver-muted mb-2">Anomaly Detection</p>
+                  <p className={`text-lg font-light tracking-tight mb-1 ${device.xai_details.anomaly_label === 'anomaly' ? 'text-red-400' : 'text-emerald-400'}`}>
+                    {device.xai_details.anomaly_label.toUpperCase()}
+                  </p>
+                  <p className="text-[10px] text-matte-silver/40 font-mono">SCORE: {device.xai_details.anomaly_score.toFixed(4)}</p>
+                </div>
+              </div>
+
+              {device.xai_details.explanations && device.xai_details.explanations.length > 0 && (
+                <div className="bg-matte-black/40 border border-matte-silver-muted/10 p-5">
+                  <p className="text-[9px] uppercase tracking-[0.2em] text-matte-silver-muted mb-4">Evidence & Indicators</p>
+                  <ul className="space-y-3">
+                    {device.xai_details.explanations.map((exp, idx) => (
+                      <li key={idx} className="flex gap-3 text-xs font-light text-matte-silver leading-relaxed italic">
+                        <span className="text-emerald-500/50">•</span>
+                        {exp}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Last Seen */}
           <div className="bg-matte-black border border-matte-silver-muted/10 p-6">
             <p className="text-[9px] uppercase tracking-[0.3em] text-matte-silver-muted mb-3 font-semibold">

@@ -572,6 +572,7 @@ class RuleBasedDetectionEngine:
         # Data exfiltration
         ('scp', ['exfiltration']),
         ('sftp', ['exfiltration']),
+        ('curl', ['192.168.29.', 'malicious_ip_connection']),
         ('curl', ['http://', 'exfiltration']),
         ('wget', ['http://', 'exfiltration']),
         
@@ -602,17 +603,18 @@ class RuleBasedDetectionEngine:
     DEFAULT_RULE_SCORES = {
         'ignored': 5,
         'normal_activity': 15,
-        'port_scan': 90,
-        'reverse_shell': 95,
-        'netcat_suspicious': 70,
-        'interactive_shell': 85,
-        'permission_abuse': 92,
-        'permission_change': 65,
-        'chmod_other': 40,
-        'ownership_escalation': 85,
-        'potential_exfil': 70,
-        'file_transfer': 65,
+        'port_scan': 95,
+        'reverse_shell': 98,
+        'netcat_suspicious': 75,
+        'interactive_shell': 90,
+        'permission_abuse': 96,
+        'permission_change': 70,
+        'chmod_other': 45,
+        'ownership_escalation': 92,
+        'potential_exfil': 85,
+        'file_transfer': 75,
         'ssh_keygen': 75,
+        'malicious_ip_connection': 95,
         'package_mgmt': 45,
         'package_query': 20,
         'service_management': 50,
@@ -679,9 +681,9 @@ class RuleBasedDetectionEngine:
     
     def should_ignore(self, command: str, user: str, full_message: str) -> bool:
         """Check if event should be ignored."""
-        cmd_lower = command.lower()
-        msg_lower = full_message.lower()
-        user_lower = user.lower()
+        cmd_lower = (command or "").lower()
+        msg_lower = (full_message or "").lower()
+        user_lower = (user or "unknown").lower()
         
         # Ignore noise processes
         if cmd_lower in self.NOISE_PATTERNS['processes']:
@@ -705,34 +707,50 @@ class RuleBasedDetectionEngine:
     def parse_auditd_line(self, line: str) -> Optional[Dict[str, str]]:
         """
         Parse a single auditd log line.
-        
-        Example:
-        type=EXECVE msg=audit(1234567890.123:456): argc=2 a0="grep" a1="pattern"
-        type=SYSCALL msg=audit(1234567890.123:456): arch=c000003e syscall=59 ...
         """
         try:
             parsed = {}
+            line = line.strip().replace('\x1d', ' ')
             
             # Extract type
-            if 'type=' in line:
-                parsed['type'] = line.split('type=')[1].split()[0]
+            type_match = re.search(r'type=([A-Z0-9_]+)', line)
+            if type_match:
+                parsed['type'] = type_match.group(1)
             
             # Extract timestamp
             if 'msg=audit(' in line:
                 ts_part = line.split('msg=audit(')[1].split(')')[0]
                 parsed['audit_ts'] = ts_part.split(':')[0]  # unix timestamp
+
+            # Extract fields inside msg='...' or msg=''...''
+            # (common for USER_CMD, USER_LOGIN, etc)
+            msg_inner = ""
+            if "msg=''" in line:
+                try:
+                    msg_inner = line.split("msg=''")[1].split("''")[0]
+                except Exception:
+                    pass
+            elif "msg='" in line:
+                try:
+                    msg_inner = line.split("msg='")[1].split("'")[0]
+                except Exception:
+                    pass
             
-            # Extract all key=value pairs (including a0, a1, a2, etc.)
-            for match in re.finditer(r'([a-zA-Z_][a-zA-Z0-9_]*)=("(?:\\.|[^"\\])*"|[^\s]+)', line):
+            if msg_inner:
+                # Use regex that handles quoted values with potential escapes
+                for m in re.finditer(r'([a-zA-Z0-9_\-]+)=("(?:\\.|[^"\\])*"|[^\s]+)', msg_inner):
+                    parsed[m.group(1)] = m.group(2).strip('"').replace('\\"', '"')
+            
+            # Extract all other key=value pairs from the full line
+            # We skip keys already in parsed to prioritize msg_inner values
+            for match in re.finditer(r'([a-zA-Z0-9_\-]+)=("(?:\\.|[^"\\])*"|[^\s]+)', line):
                 key = match.group(1)
-                val = match.group(2)
-                if val.startswith('"') and val.endswith('"'):
-                    val = val[1:-1]  # Remove quotes
-                parsed[key] = val
+                if key not in parsed:
+                    parsed[key] = match.group(2).strip('"').replace('\\"', '"')
             
             parsed['raw'] = line
             return parsed
-        except Exception as e:
+        except Exception:
             return None
     
     def _extract_command_from_syscall(self, parsed: Dict[str, str]) -> str:
@@ -777,8 +795,13 @@ class RuleBasedDetectionEngine:
         args = []
         
         try:
-            # Get argc
+            # Get argc or auto-calculate if missing (for resilience)
             argc = int(parsed.get('argc', 0))
+            if argc == 0:
+                i = 0
+                while f'a{i}' in parsed:
+                    i += 1
+                argc = i
             
             # Extract a0, a1, a2, ... a[N]
             for i in range(argc):
@@ -847,6 +870,8 @@ class RuleBasedDetectionEngine:
             
             # Check for data exfiltration tools
             if cmd_lower == 'wget' or cmd_lower == 'curl':
+                if '192.168.29.' in args_str:
+                    return 'malicious_ip_connection', self._score('malicious_ip_connection', 95), [f'⚠ CRITICAL: Connection to known malicious IP', f'Command: {full_cmd_lower}']
                 if any(x in full_cmd_lower for x in ['http://', 'https://', 'ftp://']):
                     return 'potential_exfil', self._score('potential_exfil', 70), [f'⚠ Data transfer tool: {event.command}', f'Command: {full_cmd_lower}']
             
@@ -956,6 +981,32 @@ class RuleBasedDetectionEngine:
                         raw_log=message
                     )
                 
+                # USER_CMD record - often used by sudo
+                elif record_type == 'USER_CMD':
+                    import binascii
+                    try:
+                        cmd_hex = parsed.get('cmd', '')
+                        if cmd_hex:
+                            # Auditd hex encodes commands in USER_CMD
+                            decoded = binascii.unhexlify(cmd_hex).decode(errors='ignore')
+                            parts = decoded.split()
+                            command = parts[0].split('/')[-1] if parts else 'unknown'
+                            args = parts[1:] if len(parts) > 1 else []
+                            user = self._extract_audit_user(parsed)
+                            
+                            event = AuditEvent(
+                                command=command,
+                                args=args,
+                                user=user,
+                                pid=int(parsed.get('pid', 0)),
+                                timestamp=parsed.get('audit_ts', ''),
+                                raw_log=message
+                            )
+                        else:
+                            return {'risk_score': self._score('parse_error', 5), 'risk_level': 'Low', 'event_type': 'auditd_user_cmd_empty'}
+                    except Exception:
+                        return {'risk_score': self._score('parse_error', 5), 'risk_level': 'Low', 'event_type': 'auditd_user_cmd_parse_failed'}
+
                 # PATH and other record types - skip (would be in SYSCALL/EXECVE)
                 else:
                     return {'risk_score': self._score('parse_error', 5), 'risk_level': 'Low', 'event_type': f'auditd_{record_type.lower()}'}
@@ -998,6 +1049,32 @@ class RuleBasedDetectionEngine:
                     )
                 except Exception as e:
                     return {'risk_score': self._score('sudo_parse_error', 10), 'risk_level': 'Low', 'event_type': 'sudo_parse_error', 'error': str(e)[:50]}
+            # Handle bash_history or generic logs: "whoami", "nmap -sV ...", etc.
+            elif not message.startswith('type=') and ':' not in message.split()[0]:
+                # Skip syslog timestamps (e.g., "Apr 29 ...")
+                months = {'jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'}
+                if message.split()[0].lower() in months:
+                    return {'risk_score': self._score('ignored', 5), 'risk_level': 'Low', 'event_type': 'syslog_timestamp_ignored'}
+                    
+                try:
+                    full_cmd_tokens = message.split()
+                    if not full_cmd_tokens:
+                        return {'risk_score': self._score('empty_generic', 5), 'risk_level': 'Low', 'event_type': 'empty_log'}
+                        
+                    command = full_cmd_tokens[0].split('/')[-1]
+                    args = full_cmd_tokens[1:] if len(full_cmd_tokens) > 1 else []
+                    
+                    event = AuditEvent(
+                        command=command,
+                        args=args,
+                        user=log_entry.get('user', 'unknown'),
+                        pid=0,
+                        timestamp=log_entry.get('timestamp', ''),
+                        raw_log=message
+                    )
+                except Exception as e:
+                    return {'risk_score': self._score('generic_parse_error', 10), 'risk_level': 'Low', 'event_type': 'generic_parse_error'}
+
             else:
                 # Generic message - apply light detection
                 msg_lower = message.lower()

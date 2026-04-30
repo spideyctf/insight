@@ -6,6 +6,7 @@ Detects security-relevant patterns and extracts behavioral signals.
 """
 
 import re
+import binascii
 from datetime import datetime
 from typing import Dict, Any
 
@@ -44,6 +45,26 @@ class LogParser:
             # Malicious Persistence
             'persistence': r'(crontab\s+-e|systemctl\s+enable|echo\s+.*>>\s+.*\.bashrc|/etc/init\.d/|/etc/systemd/system/)',
         }
+
+    def decode_auditd_hex(self, message: str) -> str:
+        """
+        Detects hex-encoded 'cmd=' values in auditd logs and decodes them.
+        Example: cmd=6e6d6170202d56 -> cmd=nmap -V
+        """
+        def replace_hex(match):
+            hex_val = match.group(1)
+            try:
+                # Only decode if it looks like a long hex string (common for commands)
+                if len(hex_val) > 4 and all(c in '0123456789abcdefABCDEF' for c in hex_val):
+                    return f"cmd=\"{binascii.unhexlify(hex_val).decode('utf-8', errors='ignore')}\""
+            except Exception:
+                pass
+            return match.group(0)
+
+        # Handle both cmd=HEX and cmd="HEX"
+        decoded = re.sub(r'cmd=([0-9a-fA-F]+)', replace_hex, message)
+        decoded = re.sub(r'cmd="([0-9a-fA-F]+)"', replace_hex, decoded)
+        return decoded
     
     def parse_log(self, log: Dict[str, Any]) -> Dict[str, float]:
         """

@@ -21,6 +21,21 @@ class LogExplainer:
                 "id": "priv_esc_sudo",
                 "pattern": r"sudo\[\d+\]: pam_unix\(sudo:session\): session opened for user root\(uid=0\) by (\w+)",
                 "template": "Critical privilege escalation: user '{0}' successfully gained root access via sudo."
+            },
+            {
+                "id": "nmap_scan",
+                "pattern": r"nmap",
+                "template": "Security alert: Active network reconnaissance (nmap) detected on the system."
+            },
+            {
+                "id": "chmod_shadow",
+                "pattern": r"chmod.*777.*/etc/shadow",
+                "template": "CRITICAL: Attempt to make the system password file (/etc/shadow) world-writable."
+            },
+            {
+                "id": "chmod_generic",
+                "pattern": r"chmod\s+777",
+                "template": "Dangerous permission change: User made a file world-writable (chmod 777)."
             }
         ]
 
@@ -28,6 +43,7 @@ class LogExplainer:
         """
         Analyzes a raw log string and returns a human-readable explanation via Gemini.
         """
+        print(f"[AI Agent] Explaining: {raw_log[:100]}...")
         try:
             prompt = (
                 "Role: Security Analyst. Task: Translate this technical log into a short, "
@@ -36,20 +52,28 @@ class LogExplainer:
                 f"Log: {raw_log}"
             )
             
-            response = self.client.models.generate_content(
-                model='gemini-2.0-flash',  
-                contents=prompt
-            )
+            import concurrent.futures
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(
+                    self.client.models.generate_content,
+                    model='gemini-2.0-flash',
+                    contents=prompt
+                )
+                response = future.result(timeout=3.0)
+                
             if response.text:
-                return response.text.strip().replace('"', '')
+                res = response.text.strip().replace('"', '')
+                print(f"[AI Agent] Result: {res}")
+                return res
+        except concurrent.futures.TimeoutError:
+            print("[AI Agent] Gemini API Error: Timeout (likely hanging on 429 retry).")
         except Exception as e:
             error_msg = str(e)
+            print(f"[AI Agent] Gemini API Error: {error_msg}")
             if "429" in error_msg:
                 print("[AI Agent] Rate limit (429) hit. Waiting for quota...")
             elif "404" in error_msg:
                 print(f"[AI Agent] Model not found (404): {error_msg}")
-            else:
-                print(f"Gemini API Error: {error_msg}")
             
         # Rule Fallback (Crucial for 429/404 handling)
         for rule in self.rules:

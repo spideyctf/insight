@@ -1,77 +1,80 @@
-# 🛡️ InSight - Insider Threat Detection
+# InSight - Insider Threat Detection
 
-AI-powered threat detection system that analyzes security logs in real-time using anomaly detection + intent classification + risk scoring.
+The InSight system analyzes security logs in real-time to detect potential insider threats using anomaly detection, intent classification, and risk scoring. It provides a comprehensive backend with a FastAPI-based REST API and an integrated dashboard for monitoring high-risk activities.
 
-## 🚀 What's Working
+## Core Features
 
-✅ **Log Collection** - Remote agents collect system logs (auth, sudo, commands) every 30s  
-✅ **Security Filtering** - Filters noise, keeps only security-relevant events (~80% reduction)  
-✅ **ML Analysis** - Anomaly detection + intent classification to identify threats  
-✅ **Risk Scoring** - 0-100 scale (HIGH: >75, MEDIUM: 30-75, LOW: <30)  
-✅ **REST API** - FastAPI endpoint for log ingestion and querying  
-✅ **Explainability** - SHAP-based explanations for each detection  
+- **Real-time Log Collection**: Remote agents collect and stream system logs (auth, sudo, command execution) at 30-second intervals.
+- **Automated Security Profiling**: Filters system noise by approximately 80% to retain only security-relevant events.
+- **Multi-Model ML Pipeline**: 
+    - **Anomaly Detection**: Identifies deviations from normal user behavior patterns.
+    - **Intent Classification**: Categorizes activities into specific threat types (e.g., privilege escalation, data exfiltration).
+    - **Risk Engine**: Calculates risk scores (0-100) based on multiple security rules and model outputs.
+- **SHAP-based Explainability (XAI)**: Provides detailed explanations for why a specific event was flagged as high-risk.
+- **Integrated Monitoring Dashboard**: A frontend interface for visualizing risk distribution, activity timelines, and device-specific alerts.
 
-## ⚡ Quick Start
+## Quick Start
 
-**Terminal 1: Start API Server**
+**1. Start the API Server**
 ```bash
 python -m uvicorn insight.api.main:app --host 0.0.0.0 --port 8000
-# Docs: http://localhost:8000/docs
 ```
+- API Documentation: [http://localhost:8000/docs](http://localhost:8000/docs)
+- Health Check: [http://localhost:8000/health](http://localhost:8000/health)
 
-**Terminal 2: Run Log Collector (on remote device)**
+**2. Deploy the Log Collector Agent**
+On the remote system you wish to monitor:
 ```bash
-python scripts/log_collector_agent.py --host <YOUR_IP> --port 8000 --device-id "kali-vm-01"
+python scripts/log_collector_agent.py --host <API_SERVER_IP> --port 8000 --device-id "target-device-01"
 ```
 
-**Query Results**
-```bash
-# High-risk events
-curl http://localhost:8000/api/logs/high-risk?threshold=75
+## Dashboard Endpoints
 
-# Query by device
-curl http://localhost:8000/api/logs/query?device_id=kali-vm-01&limit=10
-```
+The system includes a suite of dashboard-specific API endpoints for data visualization:
+- `GET /api/dashboard/stats`: Summary statistics for detections.
+- `GET /api/dashboard/risk-distribution`: Breakdown of risk levels across the system.
+- `GET /api/dashboard/high-risk-users`: List of users requiring immediate attention.
+- `GET /api/dashboard/activity-timeline`: Time-series data of security events.
 
-## 📊 How It Works
+## API Documentation
 
-1. **Remote Collection**: Device logs → filter → batch → send to API
-2. **API Ingestion**: `/api/logs/ingest` (async, <100ms response)
-3. **ML Analysis**: Feature extraction → Anomaly detection → Intent classification → Risk scoring
-4. **Storage**: Enriched logs saved with risk_score, intent_label, anomaly_score, explanations
-5. **Querying**: REST API endpoints for high-risk events and device-specific logs
+| Endpoint | Description |
+|----------|-------------|
+| `POST /api/logs/ingest` | Ingest log batches from remote collectors |
+| `GET /api/logs` | Query all processed logs |
+| `GET /api/alerts` | Retrieve active security alerts |
+| `GET /api/devices` | List all monitored devices |
+| `GET /api/xai/explanations` | Get SHAP explanations for high-risk events |
+| `GET /status` | System and model health status |
 
-## 📋 API Endpoints
-
-| Endpoint | Purpose |
-|----------|---------|
-| `POST /api/logs/ingest` | Ingest logs from remote device |
-| `GET /api/logs/query` | Query logs by device_id |
-| `GET /api/logs/high-risk` | Get high-risk events (threshold=75) |
-| `GET /status` | Check API & model status |
-| `/docs` | API documentation |
-
-## 🏗️ Project Structure
+## Project Structure
 
 ```
 insight/
-├── api/main.py              # FastAPI endpoints
-├── models/                  # Trained ML models (anomaly detector, intent classifier)
-├── scoring/risk_engine.py   # Risk scoring logic
-├── explainability/          # SHAP explanations
-└── logs/                    # Ingested logs storage
+├── api/                     # FastAPI implementation and endpoints
+├── dashboard/               # Dashboard data logic and log monitoring
+├── models/                  # ML models (Anomaly Detector, Intent Classifier)
+├── scoring/                 # Risk engine and rule-based scoring logic
+├── pipeline/                # Real-time processing pipeline
+├── explainability/          # SHAP explanation generation
+└── logs/                    # Local storage for ingested log data
 
 scripts/
-├── log_collector_agent.py   # Remote log collector (main tool)
-└── log_viewer.py            # Log visualization
+├── log_collector_agent.py   # Primary log collection tool for monitored systems
+├── log_filter_soc.py        # Logic for filtering and profiling security logs
+└── log_viewer.py            # Local CLI utility for inspecting logs
 ```
 
-## 🔧 Requirements
+## Installation
 
-- Python 3.9+
-- `pip install -r requirements.txt`
+1. Ensure Python 3.9+ is installed.
+2. Install dependencies:
+   ```bash
+   pip install -r requirements.txt
+   ```
+3. Configure environment variables in `.env` if necessary.
 
-## 📄 Guides
+## Documentation
 
-- [QUICKSTART.md](QUICKSTART.md) - Quick reference
-- [LOG_COLLECTOR_SETUP.md](LOG_COLLECTOR_SETUP.md) - Collector setup & testing
+- [QUICKSTART.md](QUICKSTART.md): Step-by-step setup instructions.
+- [LOG_COLLECTOR_SETUP.md](LOG_COLLECTOR_SETUP.md): Detailed agent configuration.

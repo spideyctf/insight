@@ -68,6 +68,13 @@ export interface Device {
   risk_score: number;
   log_count: number;
   last_seen: string;
+  xai_details?: {
+    intent_label: string;
+    intent_confidence: number;
+    anomaly_score: number;
+    anomaly_label: string;
+    explanations: string[];
+  };
 }
 
 export interface LogFilters {
