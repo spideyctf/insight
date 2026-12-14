@@ -114,3 +114,6 @@ insight/data/generated/
 *.sqlite
 *.joblib
 dashboard_output/
+
+# dependencies
+node_modules/

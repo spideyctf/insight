@@ -72,7 +72,7 @@ scripts/
    ```bash
    pip install -r requirements.txt
    ```
-3. Configure environment variables in `.env` if necessary.
+3. Optional: set `GEMINI_API_KEY` in your environment to turn on AI log explanations. Without it, InSight uses its built-in rules.
 
 ## Documentation
 
